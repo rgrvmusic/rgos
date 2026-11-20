@@ -1,0 +1,21 @@
+# The Pi Zero 2 W has no Ethernet, so Wi-Fi is its only network path.
+#
+# systemd-networkd does not associate with an access point itself. On the dev
+# image, wpa_supplicant does that; this file only takes the resulting wlan0
+# through DHCP once it is associated, which is what makes the address appear
+# and ssh reachable.
+#
+# No credentials are shipped. Put them in
+# /etc/wpa_supplicant/wpa_supplicant.conf on the bench and start
+# wpa_supplicant.service; the image deliberately carries no network keys.
+[Match]
+Name=wl*
+
+[Network]
+DHCP=yes
+
+# Same reasoning as 20-wired.network: a missing AP must never hold up the
+# boot. mkosi.finalize masks systemd-networkd-wait-online.service, and this
+# keeps the link out of the online requirement for anything that still asks.
+[Link]
+RequiredForOnline=no

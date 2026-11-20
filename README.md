@@ -3,7 +3,9 @@
 
 A purpose-built OS for rehosting instrument firmwares on Raspberry Pi hardware.
 
-Targets: **Raspberry Pi 4, Raspberry Pi 5, Compute Module 4, Compute Module 5.**
+Targets: **Raspberry Pi 4, Raspberry Pi 5, Compute Module 4, Compute Module 5,
+and Pi Zero 2 W** (BCM2710; see "Pi Zero 2 W" below). The original Pi Zero and
+Zero W are ARMv6 and cannot run this arm64 image at all.
 
 
 ## Layout
@@ -15,7 +17,7 @@ mkosi.repart/
     00-boot.conf                 vfat boot partition - firmware + kernel
     10-root.conf                 ext4 root
 mkosi.extra/                     files copied verbatim into the image root
-    boot/firmware/config.txt     Pi firmware config, one file for all four boards
+    boot/firmware/config.txt     Pi firmware config, one file for every board
     boot/firmware/cmdline.txt    kernel command line (single line)
     etc/systemd/system/          regroove-firmware@.service, boot-firmware.mount
     etc/{issue,motd}             console branding
@@ -24,9 +26,11 @@ mkosi.extra/                     files copied verbatim into the image root
     usr/lib/systemd/system-preset/50-regrooveos.preset
                                  enables the serial console getty
 mkosi.finalize                   stages the built kernel and modules into the image
+firmware/                        vendored Pi boot firmware (1.20250305)
 kernel/
     rt.fragment                  CONFIG_PREEMPT_RT + no-initramfs requirements
     build.sh                     Raspberry Pi kernel build; fetches source, then stages
+    overlays/zero2w-uart.dts     PL011 on the header for the Pi Zero 2 W
     download/                    fetched tarball (gitignored)
 tools/
     check-image.sh               static inspection of a built image (needs root)
@@ -122,8 +126,27 @@ Firmware, HDMI and realtime behaviour stay hardware-only questions.
 sudo dd if=build/regrooveos_1.raw of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-On CM4/CM5 with onboard eMMC, put the module in USB boot mode and use `rpiboot`
-instead.
+The microSD slot is only usable on a **Lite** module, one without eMMC. On a
+module with eMMC the eMMC is wired to the SD/MMC interface itself, so the
+carrier's slot sees no card: the firmware reports "SD CARD NOT DETECTED" and
+no `/dev/mmcblk1` appears. This is a hardware property of the module, not the
+carrier board or the image, and no config setting changes it. `CM4004008`, for
+example, is 4GB RAM with 8GB eMMC; the Lite equivalent is `CM4004000`.
+
+To use an eMMC module, put it in USB boot mode and flash the eMMC instead. Set
+the carrier's USB boot / nRPIBOOT jumper or switch before applying power,
+connect its USB device port to the host, and run:
+
+```sh
+sudo rpiboot -d /usr/share/rpiboot/mass-storage-gadget64
+# rpiboot now exposes the eMMC as a USB mass-storage disk, e.g. /dev/sdX
+sudo tools/flash-image.sh -y /dev/sdX          # add --dev for the dev image
+```
+
+Use the 64-bit `mass-storage-gadget64`; the 32-bit `mass-storage-gadget` is
+deprecated and not supported on CM4. When rpiboot is built from the usbboot
+tree rather than installed from a package, pass the path to its
+`mass-storage-gadget64` directory.
 
 Verify the boot partition is FAT32 before first boot. This is the single most
 likely reason for a silent no-boot:
@@ -146,6 +169,39 @@ Automatic grow-on-first-boot is not implemented. The root partition does carry
 the Discoverable Partitions `GrowFileSystem` flag, but that flag is only acted
 on by `systemd-gpt-auto-generator` and `--image=`, neither of which is in play
 here, so it currently does nothing.
+
+
+## Pi Zero 2 W
+
+The Zero 2 W is BCM2710A: four Cortex-A53 cores, ARMv8-A, 512MB, WiFi and
+Bluetooth only. It runs the same arm64 kernel and Debian userland as the
+other boards; the differences are all in the boot configuration.
+
+`config.txt`'s `[pi02]` section handles the board:
+
+* `vc4-kms-v3d,cma-64` selects KMS. BCM2710 is BCM2835-class, so the generic
+  overlay is the correct flavour; the per-SoC names are a BCM2711/BCM2712
+  requirement. The overlay's default CMA is 256MB, half of this board's RAM,
+  so it is pinned to 64MB. The firmware refuses the overlay below 512MB.
+* `dwc2,dr_mode=host` makes the single OTG port a host port.
+* `zero2w-uart` disables Bluetooth and moves the PL011 to GPIO 14/15. The
+  stock device tree puts the PL011 on GPIO 30-33, wired to the Bluetooth
+  module (as ttyAMA1), and leaves the header on the mini UART (ttyS0). Since
+  `cmdline.txt` names ttyAMA1, without this overlay the kernel console follows
+  the Bluetooth wiring and the header has no getty. See
+  `kernel/overlays/zero2w-uart.dts`.
+* `firmware/` vendors both boot firmware pairs. The Zero 2 W chain uses
+  `start.elf`/`fixup.dat` and `bootcode.bin`, all from 1.20250305; Debian's
+  1.20240424 refuses this GPT disk.
+
+The dev image adds `firmware-brcm80211`, `wpasupplicant` (Debian's spelling)
+and `iw`, because the board has no Ethernet and the bench needs a way in. The
+production image stays without them. `20-wireless.network` puts `wlan0` on
+DHCP once the supplicant has associated; no credentials are shipped, so
+`/etc/wpa_supplicant/wpa_supplicant.conf` is the bench's own business.
+
+These settings are checked in the built image (`make check-image`), but the
+firmware and UART changes have not yet been booted on Zero 2 W hardware.
 
 
 ## Running a rehosted firmware

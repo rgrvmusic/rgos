@@ -1,0 +1,53 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * RegrooveOS: put the PL011 on the 40-pin header of a Pi Zero 2 W.
+ *
+ * The stock bcm2710-rpi-zero-2-w device tree wires uart0 (the PL011) to
+ * GPIO 30-33, which is the Bluetooth module, and leaves the header's
+ * GPIO 14/15 to the mini UART (uart1). The kernel therefore enumerates the
+ * PL011 as ttyAMA1 (it has the serial1 alias) and that name can only reach
+ * the Bluetooth UART, while the header console is ttyS0. cmdline.txt names
+ * ttyAMA1 for the Pi 4 / CM4 / Pi 5, where the PL011 really is the header
+ * UART, so without this overlay the Zero 2 W would put the kernel console on
+ * the Bluetooth UART and leave the header with no getty.
+ *
+ * The fragments below disable the Bluetooth node and give uart0 a pinctrl
+ * state on GPIO 14/15 (ALT0), where the PL011 belongs on the header. The
+ * aliases are deliberately untouched, so the PL011 keeps the serial1 alias
+ * and the kernel still calls it ttyAMA1. Bluetooth is not usable on this
+ * image anyway: there is no bluez stack and no .hcd firmware.
+ *
+ * Only config.txt's [pi02] section loads this overlay.
+ */
+/ {
+	compatible = "brcm,bcm2835";
+
+	fragment@0 {
+		target = <&uart0>;
+		__overlay__ {
+			pinctrl-names = "default";
+			pinctrl-0 = <&zero2w_uart0_pins>;
+			status = "okay";
+		};
+	};
+
+	fragment@1 {
+		target = <&bt>;
+		__overlay__ {
+			status = "disabled";
+		};
+	};
+
+	fragment@2 {
+		target = <&gpio>;
+		__overlay__ {
+			zero2w_uart0_pins: zero2w_uart0_pins {
+				brcm,pins = <14 15>;
+				brcm,function = <4>; /* ALT0: UART0 TXD/RXD */
+				brcm,pull = <0 2>;   /* no pull on TXD, pull-up on RXD */
+			};
+		};
+	};
+};

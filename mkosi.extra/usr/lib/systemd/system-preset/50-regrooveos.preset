@@ -27,10 +27,12 @@
 #
 # It runs agetty on /dev/console, and /dev/console is whichever tty the kernel
 # made the preferred console: the last console= on the command line that
-# registered successfully. On a Pi 4 that is ttyAMA1. Naming a tty directly
-# (serial-getty@ttyAMA1.service) would hard-code one board, and the numbering
-# is not guaranteed across Pi 5 / CM5; this follows the board instead, which
-# is the same reason mkosi.conf keeps one config.txt for all four boards.
+# registered successfully. On a Pi 4 that is ttyAMA1, and the [pi02] overlay
+# makes it ttyAMA1 on a Zero 2 W as well by moving the PL011 to the header.
+# Naming a tty directly (serial-getty@ttyAMA1.service) would hard-code one
+# board, and the numbering is not guaranteed across Pi 5 / CM5; this follows
+# the board instead, which is the same reason mkosi.conf keeps one config.txt
+# for every board.
 #
 # This is needed because systemd's getty generator did not create a serial
 # getty on its own, even though systemd-getty-generator(8) states that

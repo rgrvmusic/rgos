@@ -115,13 +115,18 @@ else
     bad "logical sector size is $bps, not 512 -- the firmware cannot read this"
 fi
 
-for f in bootcode.bin start4.elf fixup4.dat config.txt cmdline.txt kernel8.img; do
+for f in bootcode.bin start4.elf fixup4.dat start.elf fixup.dat \
+         config.txt cmdline.txt kernel8.img; do
     [ -f "$BOOTMNT/$f" ] && ok "$f present" || bad "$f MISSING"
 done
 
 # The firmware picks the DTB by board name, so the exact filename is what
-# matters -- a truncation to 8.3 would be a silent no-boot.
-for f in bcm2711-rpi-4-b.dtb bcm2711-rpi-cm4.dtb bcm2712-rpi-5-b.dtb; do
+# matters -- a truncation to 8.3 would be a silent no-boot. The Zero 2 W has
+# three possible names: the -w and non-w BCM2710 variants, plus the older
+# bcm2837 name the firmware can fall back to.
+for f in bcm2711-rpi-4-b.dtb bcm2711-rpi-cm4.dtb bcm2712-rpi-5-b.dtb \
+         bcm2710-rpi-zero-2.dtb bcm2710-rpi-zero-2-w.dtb \
+         bcm2837-rpi-zero-2-w.dtb; do
     [ -f "$BOOTMNT/$f" ] && ok "$f (exact name)" || bad "$f MISSING (long filename lost?)"
 done
 
@@ -135,19 +140,44 @@ done < <(grep -oP '^\s*dtoverlay=\K[^,\s]+' "$BOOTMNT/config.txt" 2>/dev/null)
 n_ovl=$(find "$BOOTMNT/overlays" -name '*.dtbo' 2>/dev/null | wc -l)
 [ "$n_ovl" -gt 300 ] && ok "$n_ovl overlays staged" || meh "only $n_ovl overlays"
 
-# KMS must be requested by its per-SoC name. The generic name is NOT safe:
-# measured on firmware 1.20250305, dtoverlay=vc4-kms-v3d resolved to the
-# BCM2835 overlay on a CM4 even with overlay_map.dtb present, the firmware
-# dropped it, and HDMI silently stayed on the firmware framebuffer -- no
-# /dev/dri, no HDMI1, and display 0 only after a cable replug. The image
-# boots and looks healthy from SSH, so it cannot be caught any other way.
+# KMS must be requested by its per-SoC name on BCM2711/BCM2712. The generic
+# name is NOT safe there: measured on firmware 1.20250305, dtoverlay=vc4-kms-v3d
+# resolved to the BCM2835 overlay on a CM4 even with overlay_map.dtb present,
+# the firmware dropped it, and HDMI silently stayed on the firmware
+# framebuffer -- no /dev/dri, no HDMI1, and display 0 only after a cable
+# replug. The image boots and looks healthy from SSH, so it cannot be caught
+# any other way.
+#
+# BCM2710 (Pi Zero 2 W) is the exception: the generic overlay IS the correct
+# BCM2835 flavour for that SoC, so it is allowed there and only there.
 for ovl in vc4-kms-v3d-pi4 vc4-kms-v3d-pi5; do
     grep -qE "^[[:space:]]*dtoverlay=$ovl[[:space:]]*$" "$BOOTMNT/config.txt" \
         && ok "config.txt names $ovl explicitly" \
         || bad "config.txt does not name $ovl -- KMS can be dropped on that SoC"
 done
-if grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d[[:space:]]*$' "$BOOTMNT/config.txt"; then
-    bad "config.txt uses generic dtoverlay=vc4-kms-v3d (BCM2835 flavour on Pi 4/CM4)"
+if awk '
+    /^[[:space:]]*\[/ { sec = $0; gsub(/[][[:space:]]/, "", sec) }
+    /^[[:space:]]*dtoverlay=vc4-kms-v3d([[:space:]]|,|$)/ {
+        if (sec == "pi02") in_pi02 = 1
+        else              elsewhere = 1
+    }
+    END { exit !(in_pi02 && !elsewhere) }
+' "$BOOTMNT/config.txt"; then
+    ok "generic vc4-kms-v3d is confined to [pi02] (the BCM2835/BCM2710 flavour)"
+else
+    bad "generic dtoverlay=vc4-kms-v3d is missing from [pi02], or used outside it (BCM2835 flavour on Pi 4/CM4)"
+fi
+
+if awk '
+    /^[[:space:]]*\[/ { sec = $0; gsub(/[][[:space:]]/, "", sec) }
+    /^[[:space:]]*dtoverlay=zero2w-uart([[:space:]]|,|$)/ {
+        if (sec == "pi02") found = 1
+    }
+    END { exit !found }
+' "$BOOTMNT/config.txt"; then
+    ok "[pi02] loads zero2w-uart (PL011 on the header, Bluetooth disabled)"
+else
+    bad "[pi02] does not load zero2w-uart -- the serial console lands on Bluetooth"
 fi
 
 # overlay_map.dtb belongs at the boot partition root, not in overlays/. The

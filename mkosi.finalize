@@ -101,26 +101,42 @@ fi
 
 # ...but the package's blobs are too old to boot this disk. Debian trixie
 # ships raspi-firmware 1.20240424, and that firmware refuses the protective
-# MBR entry (type 0xEE) that every GPT disk starts with: on a Pi 4 it hangs at
+# MBR entry (type 0xEE) that every GPT disk starts with: the board hangs at
 # the rainbow screen with the ACT LED signalling "kernel not found", although
 # the boot files are all present. 1.20250305 is the first upstream release
 # that boots this layout (Debian bug #1130560). The blobs are closed source,
-# so firmware/ vendors the three files and they are installed here, after the
-# package, to overwrite the old ones. start4.elf and fixup4.dat are a matched
-# pair and must come from the same release.
+# so firmware/ vendors them and they are installed here, after the package,
+# to overwrite the old ones.
+#
+# Two matched pairs, one per SoC family, both from 1.20250305:
+#   start4.elf + fixup4.dat  the start4 path: Pi 4 / CM4 / Pi 5 / CM5
+#   start.elf  + fixup.dat   the start path: BCM283x / BCM2710, Pi Zero 2 W
+# bootcode.bin is used by the Pi Zero 2 W boot chain (and the older Pis); it
+# is not used by the Pi 4/5 bootloader, but the set is kept in step.
 VENDORED_FIRMWARE="$SRCDIR/firmware"
 if [ -f "$VENDORED_FIRMWARE/start4.elf" ] && \
    [ -f "$VENDORED_FIRMWARE/fixup4.dat" ]; then
     install -m 0644 "$VENDORED_FIRMWARE/start4.elf" "$FIRMWARE/start4.elf"
     install -m 0644 "$VENDORED_FIRMWARE/fixup4.dat" "$FIRMWARE/fixup4.dat"
-    if [ -f "$VENDORED_FIRMWARE/bootcode.bin" ]; then
-        install -m 0644 "$VENDORED_FIRMWARE/bootcode.bin" \
-                "$FIRMWARE/bootcode.bin"
-    fi
 else
-    echo "warning: no vendored firmware in $VENDORED_FIRMWARE; the package's" >&2
-    echo "         blobs are used, and 1.20240424 cannot boot a GPT disk" >&2
-    echo "         on a Pi 4. See README, 'three load-bearing properties'." >&2
+    echo "warning: no vendored start4.elf/fixup4.dat pair in" >&2
+    echo "         $VENDORED_FIRMWARE; the package's BCM2711 blobs are used," >&2
+    echo "         and 1.20240424 cannot boot a GPT disk. See firmware/README.md." >&2
+fi
+
+if [ -f "$VENDORED_FIRMWARE/start.elf" ] && \
+   [ -f "$VENDORED_FIRMWARE/fixup.dat" ]; then
+    install -m 0644 "$VENDORED_FIRMWARE/start.elf" "$FIRMWARE/start.elf"
+    install -m 0644 "$VENDORED_FIRMWARE/fixup.dat" "$FIRMWARE/fixup.dat"
+else
+    echo "warning: no vendored start.elf/fixup.dat pair in" >&2
+    echo "         $VENDORED_FIRMWARE; a Pi Zero 2 W would use the package's" >&2
+    echo "         1.20240424 blobs, which cannot boot this GPT disk." >&2
+fi
+
+if [ -f "$VENDORED_FIRMWARE/bootcode.bin" ]; then
+    install -m 0644 "$VENDORED_FIRMWARE/bootcode.bin" \
+            "$FIRMWARE/bootcode.bin"
 fi
 
 # The dev profile sets RootPassword=regroove and installs openssh-server, but

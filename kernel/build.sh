@@ -160,6 +160,19 @@ else
     echo "         cannot select the board-specific KMS variant." >&2
 fi
 
+# Overlays that belong to this repository rather than to the kernel tree. The
+# Zero 2 W UART routing is board-specific in a way the stock overlays do not
+# cover (see kernel/overlays/zero2w-uart.dts), so it is compiled here with the
+# kernel's own dtc. That binary is guaranteed to exist after `make dtbs`, and
+# it is the same version that built the base device trees.
+if compgen -G "$HERE/overlays/*.dts" >/dev/null; then
+    for dts in "$HERE"/overlays/*.dts; do
+        dtbo=$(basename "${dts%.dts}").dtbo
+        "$SRC/scripts/dtc/dtc" -@ -I dts -O dtb -o "$OUT/overlays/$dtbo" "$dts"
+        echo "==> staged custom overlay $dtbo"
+    done
+fi
+
 # Modules are not optional. bcm2711_defconfig builds the display stack
 # (DRM_VC4 / DRM_V3D) and much of the SoC audio path as =m, and
 # config.txt's dtoverlay=vc4-kms-v3d takes the display away from the

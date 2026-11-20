@@ -1,8 +1,10 @@
 # RegrooveOS - Raspberry Pi firmware configuration
 #
-# A single file covers Pi 4, Pi 5, CM4 and CM5. The Pi firmware supports
-# conditional filters, so board-specific settings go in a [pi4] / [pi5] /
-# [cm4] / [cm5] section rather than needing per-board image variants.
+# A single file covers Pi 4, Pi 5, CM4, CM5 and Pi Zero 2 W. The Pi firmware
+# supports conditional filters, so board-specific settings go in a [pi4] /
+# [pi5] / [cm4] / [cm5] / [pi02] section rather than needing per-board image
+# variants. The original Pi Zero / Zero W is ARMv6 and cannot boot this arm64
+# image at all.
 #
 # Note that the filters are not mutually exclusive: a CM4 matches both
 # [pi4] and [cm4].
@@ -46,6 +48,12 @@ arm_64bit=1
 # enable_uart=1 moves BT onto the mini-UART so the PL011 is free for GPIO
 # 14/15. Audio does not go through it; this is only a trade if BT audio is
 # ever wanted.
+#
+# A Zero 2 W needs one more step: its device tree wires the PL011 to GPIO
+# 30-33, the Bluetooth module, and leaves the header on the mini UART. The
+# [pi02] overlay at the bottom of this file disables Bluetooth and puts the
+# PL011 back on GPIO 14/15, so ttyAMA1 is the header console on this board
+# too. Without it the kernel console would follow the Bluetooth wiring.
 enable_uart=1
 
 # The firmware's own audio driver is not wanted -- rehosted firmwares drive
@@ -117,3 +125,28 @@ dtoverlay=vc4-kms-v3d-pi5
 # USB and Ethernet sit behind the RP1 southbridge on this generation, which
 # changes USB-audio jitter characteristics versus the Pi 4's directly
 # attached xHCI. Measure before assuming this is a free upgrade.
+
+# --- Pi Zero 2 W (BCM2710) ------------------------------------------------
+[pi02]
+# Display. BCM2710 is the BCM2835-class SoC, so the generic overlay is the
+# correct flavour here; the per-SoC names above are a BCM2711/BCM2712
+# requirement. The overlay's default CMA is 256MB, half of this board's RAM,
+# so pin it to 64MB: enough for KMS scanout and the console, and the
+# rehosted userspaces get the rest.
+#
+# The firmware refuses this overlay on boards with less than 512MB, so 512MB
+# is the minimum and exactly what a Zero 2 W has.
+dtoverlay=vc4-kms-v3d,cma-64
+
+# The only USB data port is an OTG port. The board is a host, and without
+# this a keyboard or a MIDI interface is simply absent.
+dtoverlay=dwc2,dr_mode=host
+
+# Console. The stock device tree puts the PL011 on GPIO 30-33, wired to the
+# Bluetooth module, and leaves the header on the mini UART (ttyS0). The
+# PL011 is ttyAMA1 (serial1), which is the name cmdline.txt uses, so without
+# this overlay the kernel console would land on Bluetooth and the header
+# would have no getty. zero2w-uart disables Bluetooth and returns the PL011
+# to GPIO 14/15, keeping the alias and therefore the ttyAMA1 name. See
+# kernel/overlays/zero2w-uart.dts.
+dtoverlay=zero2w-uart

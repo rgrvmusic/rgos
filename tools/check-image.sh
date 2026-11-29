@@ -126,7 +126,9 @@ done
 # bcm2837 name the firmware can fall back to.
 for f in bcm2711-rpi-4-b.dtb bcm2711-rpi-cm4.dtb bcm2712-rpi-5-b.dtb \
          bcm2710-rpi-zero-2.dtb bcm2710-rpi-zero-2-w.dtb \
-         bcm2837-rpi-zero-2-w.dtb; do
+         bcm2837-rpi-zero-2-w.dtb \
+         bcm2837-rpi-3-a-plus.dtb bcm2837-rpi-3-b.dtb \
+         bcm2837-rpi-3-b-plus.dtb bcm2837-rpi-cm3-io3.dtb; do
     [ -f "$BOOTMNT/$f" ] && ok "$f (exact name)" || bad "$f MISSING (long filename lost?)"
 done
 
@@ -148,8 +150,9 @@ n_ovl=$(find "$BOOTMNT/overlays" -name '*.dtbo' 2>/dev/null | wc -l)
 # replug. The image boots and looks healthy from SSH, so it cannot be caught
 # any other way.
 #
-# BCM2710 (Pi Zero 2 W) is the exception: the generic overlay IS the correct
-# BCM2835 flavour for that SoC, so it is allowed there and only there.
+# BCM2710 (Pi Zero 2 W) and BCM2837 (Pi 3 / CM3) are the exceptions: the
+# generic overlay IS the correct BCM2835 flavour for those SoCs, so it is
+# allowed there and only there.
 for ovl in vc4-kms-v3d-pi4 vc4-kms-v3d-pi5; do
     grep -qE "^[[:space:]]*dtoverlay=$ovl[[:space:]]*$" "$BOOTMNT/config.txt" \
         && ok "config.txt names $ovl explicitly" \
@@ -158,14 +161,15 @@ done
 if awk '
     /^[[:space:]]*\[/ { sec = $0; gsub(/[][[:space:]]/, "", sec) }
     /^[[:space:]]*dtoverlay=vc4-kms-v3d([[:space:]]|,|$)/ {
-        if (sec == "pi02") in_pi02 = 1
-        else              elsewhere = 1
+        if (sec == "pi02")      in_pi02 = 1
+        else if (sec == "pi3")  in_pi3 = 1
+        else                    elsewhere = 1
     }
-    END { exit !(in_pi02 && !elsewhere) }
+    END { exit !(in_pi02 && in_pi3 && !elsewhere) }
 ' "$BOOTMNT/config.txt"; then
-    ok "generic vc4-kms-v3d is confined to [pi02] (the BCM2835/BCM2710 flavour)"
+    ok "generic vc4-kms-v3d is confined to [pi3] and [pi02] (the BCM2835-class flavour)"
 else
-    bad "generic dtoverlay=vc4-kms-v3d is missing from [pi02], or used outside it (BCM2835 flavour on Pi 4/CM4)"
+    bad "generic dtoverlay=vc4-kms-v3d is missing from [pi3]/[pi02], or used outside them (BCM2835 flavour on Pi 4/CM4)"
 fi
 
 if awk '
@@ -209,6 +213,17 @@ have=$(sudo sgdisk -i 2 "$IMAGE" 2>/dev/null |
 grep -qw 'console=tty1' <<<"$cmdline" \
     && ok "HDMI console named in cmdline (console=tty1)" \
     || bad "console=tty1 missing -- no getty on HDMI"
+
+# The serial console is named by device-tree alias, not by tty number: the
+# firmware rewrites serial0 to the board's user-accessible UART. A literal
+# console=ttyAMA* here would tie the image to one PL011 numbering (ttyAMA1 on
+# Pi 4 / Zero 2 W, ttyAMA0 on Pi 3) and break the single deliverable.
+grep -qw 'console=serial0,115200' <<<"$cmdline" \
+    && ok "serial console named by the serial0 alias (firmware resolves per board)" \
+    || bad "console=serial0,115200 missing -- the console is board-specific or absent"
+if grep -qwE 'console=tty(AMA|S)[0-9]' <<<"$cmdline"; then
+    bad "cmdline names a literal serial tty -- this image would only console on one board"
+fi
 if grep -qw 'systemd.log_target=kmsg' <<<"$cmdline"; then
     meh "systemd.log_target=kmsg sends every systemd log line to the console"
 fi
@@ -331,15 +346,15 @@ fi
 # systemd-firstboot's ExecStart prompts for locale/keymap/timezone/root
 # password with StandardInput=tty and is ordered Before=sysinit.target. On an
 # image whose /etc/machine-id is "uninitialized" (what mkosi ships) it runs on
-# the first boot, stops at that prompt on /dev/console -- ttyAMA1, the serial
-# port -- and never returns: sysinit never completes, no getty starts on any
-# console, and the HDMI screen goes quiet after the kernel messages. Masked by
-# mkosi.finalize.
+# the first boot, stops at that prompt on /dev/console -- the serial port the
+# firmware resolved serial0 to -- and never returns: sysinit never completes,
+# no getty starts on any console, and the HDMI screen goes quiet after the
+# kernel messages. Masked by mkosi.finalize.
 if [ -L "$ROOTMNT/etc/systemd/system/systemd-firstboot.service" ] && \
    [ "$(readlink "$ROOTMNT/etc/systemd/system/systemd-firstboot.service")" = /dev/null ]; then
     ok "systemd-firstboot masked (no interactive prompt blocking sysinit)"
 else
-    bad "systemd-firstboot NOT masked -- first boot stops at a prompt on ttyAMA1"
+    bad "systemd-firstboot NOT masked -- first boot stops at a prompt on the serial console"
 fi
 
 # With the link marked RequiredForOnline=no, networkd reports its Online state

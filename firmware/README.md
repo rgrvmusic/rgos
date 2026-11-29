@@ -15,11 +15,12 @@ table is valid, and nothing on the card is broken. See Debian bug #1130560.
 Two matched pairs, both from 1.20250305:
 
 * `start4.elf` + `fixup4.dat` - the start4 path (Pi 4 / CM4 / Pi 5 / CM5)
-* `start.elf` + `fixup.dat` - the start path (BCM283x / BCM2710, Pi Zero 2 W)
+* `start.elf` + `fixup.dat` - the start path (BCM283x / BCM2710 / BCM2837,
+  Pi 3 and Pi Zero 2 W)
 
-Each pair must come from the same release. `bootcode.bin` is used by the Pi
-Zero 2 W boot chain (and the older Pis), not by the Pi 4/5 bootloader, but
-the whole set is kept in step so it does not drift.
+Each pair must come from the same release. `bootcode.bin` is used by the Pi 3
+and Zero 2 W boot chains (and the older Pis), not by the Pi 4/5 bootloader,
+but the whole set is kept in step so it does not drift.
 
 Source: <https://github.com/raspberrypi/firmware/tree/1.20250305/boot>
 

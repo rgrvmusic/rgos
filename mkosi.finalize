@@ -15,15 +15,18 @@ set -euo pipefail
 KERNEL_OUT="$SRCDIR/kernel/out"
 FIRMWARE="$BUILDROOT/boot/firmware"
 
-# The OCI userspace (mkosi.profiles/userspace.conf) is a root filesystem and
-# has neither a kernel nor a boot partition. It is recognised by its ImageId,
-# which mkosi exports as IMAGE_ID to finalize scripts, so this script hands
-# over to the userspace-only half and stops before the kernel staging. The
-# disk images keep their own ImageId and continue.
-if [ "${IMAGE_ID:-}" = rgos-userspace ]; then
-    . "$SRCDIR/mkosi.userspace.finalize"
-    exit 0
-fi
+# The OCI userspaces (mkosi.profiles/userspace.conf and
+# mkosi.profiles/developer.conf) are root filesystems and have neither a
+# kernel nor a boot partition. They are recognised by their ImageId, which
+# mkosi exports as IMAGE_ID to finalize scripts, so this script hands over to
+# the userspace-only half and stops before the kernel staging. The disk images
+# keep their own ImageIds and continue.
+case "${IMAGE_ID:-}" in
+    rgos-userspace | rgos-developer)
+        . "$SRCDIR/mkosi.userspace.finalize"
+        exit 0
+        ;;
+esac
 
 if [ ! -f "$KERNEL_OUT/kernel8.img" ]; then
     cat >&2 <<EOF

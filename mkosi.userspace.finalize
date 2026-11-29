@@ -40,9 +40,9 @@ fi
 # with StandardInput/Output/Error=tty, and it is ordered Before=sysinit.target.
 # So on the first boot of every card this image is written to, the boot stops
 # at an interactive prompt on /dev/console. On this cmdline /dev/console is
-# ttyAMA1, the serial port: the HDMI console shows kernel messages and then
-# nothing, no keystroke is possible, sysinit.target never completes, and no
-# getty starts anywhere. The journal simply ends.
+# the serial port (serial0, resolved by the firmware): the HDMI console shows
+# kernel messages and then nothing, no keystroke is possible, sysinit.target
+# never completes, and no getty starts anywhere. The journal simply ends.
 #
 # Masked rather than preset-disabled: a mask shadows the vendor unit no matter
 # what `systemctl preset-all` decides, and the image is already configured
@@ -111,8 +111,10 @@ fi
 # filesystem and nothing else. boot-firmware.mount is wanted by local-fs.target
 # and its What= names a partition UUID no container will ever have, so left
 # alone it costs the 90-second device timeout and leaves local-fs degraded.
-# Mask it only for the OCI build, recognised by its ImageId; the disk image
-# still needs the mount.
-if [ "${IMAGE_ID:-}" = rgos-userspace ]; then
-    ln -sf /dev/null "$BUILDROOT/etc/systemd/system/boot-firmware.mount"
-fi
+# Mask it only for the OCI builds (rgos-userspace and rgos-developer),
+# recognised by their ImageIds; the disk images still need the mount.
+case "${IMAGE_ID:-}" in
+    rgos-userspace | rgos-developer)
+        ln -sf /dev/null "$BUILDROOT/etc/systemd/system/boot-firmware.mount"
+        ;;
+esac

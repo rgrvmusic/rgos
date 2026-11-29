@@ -8,10 +8,10 @@
  * GPIO 30-33, which is the Bluetooth module, and leaves the header's
  * GPIO 14/15 to the mini UART (uart1). The kernel therefore enumerates the
  * PL011 as ttyAMA1 (it has the serial1 alias) and that name can only reach
- * the Bluetooth UART, while the header console is ttyS0. cmdline.txt names
- * ttyAMA1 for the Pi 4 / CM4 / Pi 5, where the PL011 really is the header
- * UART, so without this overlay the Zero 2 W would put the kernel console on
- * the Bluetooth UART and leave the header with no getty.
+ * the Bluetooth UART, while the header console is ttyS0. cmdline.txt asks the
+ * firmware to resolve serial0, which on the stock tree is the header mini
+ * UART; without this overlay the console would therefore not be the PL011
+ * that the rest of the image expects.
  *
  * The fragments below disable the Bluetooth node and give uart0 a pinctrl
  * state on GPIO 14/15 (ALT0), where the PL011 belongs on the header. The

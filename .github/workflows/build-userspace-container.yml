@@ -1,14 +1,19 @@
-# Build the RegrooveOS userspace as an OCI image and push it to the GitHub
+# Build the RegrooveOS userspaces as OCI images and push them to the GitHub
 # Container Registry.
 #
-# This is the root filesystem, not the disk image: mkosi builds the same
-# Debian arm64 tree with Format=oci (mkosi.profiles/userspace.conf), so there
-# is no kernel, no device trees and no boot partition. It is cheap next to
-# build-image.yml, which has to build the PREEMPT_RT kernel first.
+# These are root filesystems, not disk images: mkosi builds the same Debian
+# arm64 tree with Format=oci (mkosi.profiles/userspace.conf and
+# developer.conf), so there is no kernel, no device trees and no boot
+# partition. They are cheap next to build-image.yml, which has to build the
+# PREEMPT_RT kernel first.
 #
-# The image is pushed to ghcr.io/<owner>/rgos-userspace. The workflow token
-# gets packages: write below, which is what lets it create the package on the
-# first run; no personal access token is stored in the repository.
+# Two images are published:
+#   * ghcr.io/<owner>/rgos-userspace   the production userspace
+#   * ghcr.io/<owner>/rgos-developer   the dev profile's tooling and login
+#
+# The workflow token gets packages: write below, which is what lets it create
+# the packages on the first run; no personal access token is stored in the
+# repository.
 #
 # Triggers:
 #   * pushes to main
@@ -16,10 +21,10 @@
 #   * manual run
 #
 # Path filters are deliberately not used. They would also apply to tag pushes,
-# and a release tag would then silently skip the image if its commit did not
+# and a release tag would then silently skip the images if its commit did not
 # touch one of the listed paths.
 
-name: Build userspace container
+name: Build userspace containers
 
 on:
   workflow_dispatch:
@@ -39,11 +44,9 @@ concurrency:
 
 jobs:
   userspace:
-    name: userspace OCI image
+    name: userspace OCI images
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      OCI_DIR: build/rgos-userspace_1
 
     steps:
       - name: Check out the tree
@@ -64,7 +67,12 @@ jobs:
       # Debian trixie has mkosi 25.3, and it is the distribution the userspace
       # is built from. The container is privileged because mkosi sets up
       # mounts and namespaces while assembling the root filesystem.
-      - name: Build the OCI userspace
+      #
+      # Both profiles are built in the same container so the second build
+      # reuses the package cache the first one populated. Each image has its
+      # own profile rather than passing two together: mkosi 24.3, which this
+      # tree also supports, has a single Profile= setting.
+      - name: Build the OCI userspaces
         run: |
           docker run --privileged --rm \
             -v "$PWD:/work" -w /work \
@@ -75,18 +83,21 @@ jobs:
                   mkosi bubblewrap qemu-user-static \
                   debian-archive-keyring ca-certificates
               mkosi --profile userspace -f build
+              mkosi --profile developer -f build
               # The container ran as root. The push step runs as the runner
-              # user and must be able to read the layout.
+              # user and must be able to read the layouts.
               chown -R "$(stat -c %u /work):$(stat -c %g /work)" /work/build
             '
 
       # mkosi writes an OCI image layout, whose index.json entries have no
       # ref.name annotation. skopeo addresses manifests inside a layout by
-      # tag, so name the single manifest "latest" before copying it.
-      - name: Name the layout manifest
+      # tag, so name the single manifest "latest" in each before copying it.
+      - name: Name the layout manifests
         run: |
-          test -f "$OCI_DIR/index.json"
-          python3 - "$OCI_DIR/index.json" <<'PY'
+          sudo apt-get install -y --no-install-recommends skopeo
+          for oci_dir in build/rgos-userspace_1 build/rgos-developer_1; do
+            test -f "$oci_dir/index.json"
+            python3 - "$oci_dir/index.json" <<'PY'
           import json
           import sys
 
@@ -103,18 +114,14 @@ jobs:
           with open(path, "w") as f:
               json.dump(index, f)
           PY
-          sudo apt-get install -y --no-install-recommends skopeo
-          skopeo inspect "oci:$OCI_DIR:latest" | jq -e '.Architecture == "arm64"'
+            skopeo inspect "oci:$oci_dir:latest" | jq -e '.Architecture == "arm64"'
+          done
 
       - name: Push to the container registry
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-
-          # GHCR repository names are lowercase; the owner is, but do not rely
-          # on it for a fork or an organisation with mixed case.
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rgos-userspace"
 
           tags="sha-${GITHUB_SHA::12}"
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -126,7 +133,17 @@ jobs:
           echo "$GH_TOKEN" | skopeo login ghcr.io \
             -u "$GITHUB_ACTOR" --password-stdin
 
-          for tag in $tags; do
-            echo "pushing $image:$tag"
-            skopeo copy --all "oci:$OCI_DIR:latest" "docker://$image:$tag"
-          done
+          publish() {
+            # GHCR repository names are lowercase; the owner is, but do not
+            # rely on it for a fork or an organisation with mixed case.
+            local image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$1"
+            local oci_dir=$2
+            local tag
+            for tag in $tags; do
+              echo "pushing $image:$tag"
+              skopeo copy --all "oci:$oci_dir:latest" "docker://$image:$tag"
+            done
+          }
+
+          publish rgos-userspace build/rgos-userspace_1
+          publish rgos-developer build/rgos-developer_1

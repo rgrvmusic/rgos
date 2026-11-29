@@ -3,9 +3,12 @@
 
 A purpose-built OS for rehosting instrument firmwares on Raspberry Pi hardware.
 
-Targets: **Raspberry Pi 4, Raspberry Pi 5, Compute Module 4, Compute Module 5,
-and Pi Zero 2 W** (BCM2710; see "Pi Zero 2 W" below). The original Pi Zero and
-Zero W are ARMv6 and cannot run this arm64 image at all.
+Targets: **Raspberry Pi 3 (including 3A+), Raspberry Pi 4, Raspberry Pi 5,
+Compute Module 4, Compute Module 5, and Pi Zero 2 W**. The same image and the
+same `kernel8.img` boot all of them: the boot partition carries every device tree
+and overlay, `config.txt` scopes the per-board settings, and the firmware picks
+by board. The original Pi Zero and Zero W are ARMv6 and cannot run this arm64
+image at all.
 
 
 ## Layout
@@ -14,6 +17,7 @@ Zero W are ARMv6 and cannot run this arm64 image at all.
 mkosi.conf                       shared configuration (Debian trixie, arm64)
 mkosi.profiles/dev.conf          on-device tooling, plus a login path
 mkosi.profiles/userspace.conf    userspace-only OCI image, no kernel
+mkosi.profiles/developer.conf    the dev profile as an OCI image
 mkosi.repart/
     00-boot.conf                 vfat boot partition - firmware + kernel
     10-root.conf                 ext4 root
@@ -45,7 +49,8 @@ docs/os-base-decision.md         the ADR: why Debian + mkosi
 mkosi names its output `<ImageId>_<ImageVersion>.raw`, so the disk artifacts
 are `build/regrooveos_1.raw` and `build/regrooveos-dev_1.raw`. The `_1` comes
 from `ImageVersion=1` in `mkosi.conf` and is easy to miss. The userspace
-output changes format, so it is a directory: `build/rgos-userspace_1/`.
+outputs change format, so they are directories: `build/rgos-userspace_1/` and
+`build/rgos-developer_1/`.
 
 
 ## Prerequisites
@@ -83,6 +88,7 @@ make summary     # cheapest sanity check: prints the resolved configuration
 make kernel      # Raspberry Pi tree + PREEMPT_RT; slow, first run fetches the tree
 make build       # produces build/regrooveos_1.raw
 make userspace   # produces build/rgos-userspace_1/; no kernel needed
+make developer   # the dev userspace: build/rgos-developer_1/; no kernel needed
 ```
 
 `make build` will refuse to run if the kernel has not been staged - an image
@@ -122,10 +128,13 @@ VideoCore.** It does not read `config.txt`, does not execute `start4.elf`, and
 never loads `kernel8.img` from the FAT partition;
 `strings qemu-system-aarch64 | grep -c kernel8.img` returns 0. The kernel is
 injected with `-kernel` instead, so the entire Pi boot chain is skipped.
-Firmware, HDMI and realtime behaviour stay hardware-only questions.
+Firmware, HDMI and realtime behaviour stay hardware-only questions. The
+firmware's resolution of `console=serial0` is part of that skipped chain: with
+no VideoCore to rewrite the alias, the harness injects the concrete tty name
+its Pi 4 device tree produces.
 
 
-## Userspace container
+## Userspace containers
 
 `make userspace` builds the same Debian root filesystem as the disk image,
 with `Format=oci` instead of a partitioned disk: no kernel, device trees,
@@ -133,29 +142,41 @@ modules or boot partition. mkosi writes an OCI image layout to
 `build/rgos-userspace_1/`, and the generated image config runs `/sbin/init`,
 so a container brings up the same systemd userspace.
 
-It does not need `make kernel`. `mkosi.finalize` hands over to
-`mkosi.userspace.finalize` before the kernel staging, recognising the profile
-by its `ImageId=rgos-userspace` (exported as `IMAGE_ID`). That finalize is
-also sourced at the end of the disk build, so the root-filesystem settings do
-not diverge between the two outputs. For the container it additionally masks
-`boot-firmware.mount`, whose partition does not exist outside the disk image.
+`make developer` builds the dev userspace the same way, from
+`mkosi.profiles/developer.conf`: `apt`, ssh, podman and the debug tools, plus
+the dev root password and console autologin. mkosi 24.3 has a single
+`Profile=` setting, so that profile includes `dev.conf` rather than passing
+two profiles on the command line. Its output is `build/rgos-developer_1/`.
 
-mkosi 24.3 leaves the layout directory owned by its sandbox uid, not by the
+Neither needs `make kernel`. `mkosi.finalize` hands over to
+`mkosi.userspace.finalize` before the kernel staging, recognising the
+profiles by their `ImageId` (`rgos-userspace` or `rgos-developer`, exported
+as `IMAGE_ID`). That finalize is also sourced at the end of the disk build,
+so the root-filesystem settings do not diverge between the outputs. For the
+containers it additionally masks `boot-firmware.mount`, whose partition does
+not exist outside the disk image.
+
+mkosi 24.3 leaves the layout directories owned by its sandbox uid, not by the
 invoking user: it only chowns outputs that are not directories. The files are
-world-readable, so skopeo and podman can use it, and `make clean` removes it
-through `mkosi clean`, which runs with the privileges to delete it.
+world-readable, so skopeo and podman can use them, and `make clean` removes
+them through `mkosi clean`, which runs with the privileges to delete them.
 
-CI builds the layout on every push to `main` and on `v*` tags
+CI builds both layouts on every push to `main` and on `v*` tags
 (`.github/workflows/build-userspace-container.yml`) and pushes
-`ghcr.io/<owner>/rgos-userspace`, tagged `sha-<commit>`, `latest`, and on a
-release tag the version without its leading `v`.
+`ghcr.io/<owner>/rgos-userspace` and `ghcr.io/<owner>/rgos-developer`, tagged
+`sha-<commit>`, `latest`, and on a release tag the version without its leading
+`v`. Both builds run in one container, so the second reuses the package cache
+the first populated.
 
-The image is arm64. The base userspace leaves root locked, so the console
+Both images are arm64. The base userspace leaves root locked, so the console
 getty is not a login path; use `docker exec` for a shell, as with any
-container whose init is systemd.
+container whose init is systemd. The developer image is the bench exception:
+it sets the root password to `regroove` and enables console autologin, as the
+dev disk image does. Do not expose it beyond a network you control.
 
 ```sh
 skopeo inspect docker://ghcr.io/rgrvmusic/rgos-userspace:latest
+skopeo inspect docker://ghcr.io/rgrvmusic/rgos-developer:latest
 ```
 
 
@@ -225,10 +246,10 @@ other boards; the differences are all in the boot configuration.
 * `dwc2,dr_mode=host` makes the single OTG port a host port.
 * `zero2w-uart` disables Bluetooth and moves the PL011 to GPIO 14/15. The
   stock device tree puts the PL011 on GPIO 30-33, wired to the Bluetooth
-  module (as ttyAMA1), and leaves the header on the mini UART (ttyS0). Since
-  `cmdline.txt` names ttyAMA1, without this overlay the kernel console follows
-  the Bluetooth wiring and the header has no getty. See
-  `kernel/overlays/zero2w-uart.dts`.
+  module (as ttyAMA1), and leaves the header on the mini UART (ttyS0), which
+  is the port the firmware would resolve `serial0` to. The overlay makes the
+  header PL011 the user-accessible UART again; it keeps the serial1 alias, so
+  the port is still ttyAMA1. See `kernel/overlays/zero2w-uart.dts`.
 * `firmware/` vendors both boot firmware pairs. The Zero 2 W chain uses
   `start.elf`/`fixup.dat` and `bootcode.bin`, all from 1.20250305; Debian's
   1.20240424 refuses this GPT disk.
@@ -241,6 +262,35 @@ DHCP once the supplicant has associated; no credentials are shipped, so
 
 These settings are checked in the built image (`make check-image`), but the
 firmware and UART changes have not yet been booted on Zero 2 W hardware.
+
+
+## Pi 3
+
+Pi 3 boards, including the Model A+, are BCM2837: ARMv8, so they boot this
+arm64 kernel and userland unchanged. The device tree already ships, because
+`mkosi.finalize` installs every `.dtb` the kernel build stages and
+`bcm2837-rpi-3-a-plus.dtb` is among them.
+
+`config.txt`'s `[pi3]` section carries the board-specific display setting:
+
+* `vc4-kms-v3d,cma-64` selects KMS. BCM2837 is BCM2835-class, so the generic
+  overlay is the correct flavour, and CMA is pinned to 64MB for the same
+  reason as the Zero 2 W: the default is half of a 512MB board's RAM.
+
+The Model A+ has no Ethernet. The dev image's `firmware-brcm80211`,
+`wpasupplicant` and `iw` are the way in; the production image stays without
+them, as on the Zero 2 W.
+
+No `dwc2` overlay is needed. The Pi 3 device tree already sets its OTG
+controller to host mode, so the single USB port is a host port without help
+from `config.txt`.
+
+The serial console needs no board-specific command line. `cmdline.txt` asks
+for `console=serial0`, the firmware resolves that alias to ttyAMA0 on a Pi 3
+and to ttyAMA1 on a Pi 4 or Zero 2 W, and `console-getty.service` follows
+`/dev/console`. This is the same mechanism Raspberry Pi OS uses, and it is why
+one `cmdline.txt` covers every board. It has not been booted on Pi 3 hardware
+yet.
 
 
 ## Running a rehosted firmware

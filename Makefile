@@ -4,6 +4,7 @@
 #   make build           build the disk image
 #   make dev             build the development image
 #   make userspace       build the userspace-only OCI image (no kernel needed)
+#   make developer       the same OCI image with the dev tooling and login
 #   make summary         print the fully resolved mkosi configuration
 #   make check-image     inspect a built image without booting it; catches
 #                        a kernel/module version mismatch, a bad fstab, a
@@ -30,13 +31,14 @@ PROFILE_ARG = $(if $(PROFILE),--profile $(PROFILE),)
 # in mkosi.conf. The version suffix is easy to miss: the file is
 # build/regrooveos_1.raw, not build/regrooveos.raw, and the dev profile
 # overrides ImageId, giving build/regrooveos-dev_1.raw. The userspace
-# profile changes the format, so its output is a directory,
-# build/rgos-userspace_1/. Keep this in step with mkosi.conf's ImageVersion.
+# profiles change the format, so their outputs are directories:
+# build/rgos-userspace_1/ and build/rgos-developer_1/. Keep this in step with
+# mkosi.conf's ImageVersion.
 # Overridable so the checks can be pointed at a dev image or a downloaded one.
 IMAGE    ?= build/regrooveos_1.raw
 DEV_IMAGE ?= build/regrooveos-dev_1.raw
 
-.PHONY: build dev userspace kernel summary shell run check-image qemu-test qemu-run dev-run clean
+.PHONY: build dev userspace developer kernel summary shell run check-image qemu-test qemu-run dev-run clean
 
 build:
 	@echo ">> mkosi $(PROFILE_ARG) -f build   [PROFILE='$(PROFILE)']"
@@ -52,6 +54,12 @@ dev: build
 # populate, which is why it is cheap next to an image build.
 userspace: PROFILE := userspace
 userspace: build
+
+# The developer OCI image is the dev profile with an OCI output. The profile
+# includes dev.conf itself (mkosi 24.3 has a single Profile= setting), so this
+# is still one --profile argument.
+developer: PROFILE := developer
+developer: build
 
 kernel:
 	./kernel/build.sh
@@ -96,10 +104,11 @@ run:
 
 clean:
 	$(MKOSI) $(PROFILE_ARG) clean
-	# The OCI output is a directory, and mkosi leaves it owned by the sandbox
-	# uid: finalize_staging chowns only outputs that are not directories. Its
-	# own rmtree runs after become_root(), so `mkosi clean` can still remove
-	# it, while the plain `rm -rf build` at the end cannot. Without this the
-	# userspace layout survives `make clean` every time.
+	# The OCI outputs are directories, and mkosi leaves them owned by the
+	# sandbox uid: finalize_staging chowns only outputs that are not
+	# directories. Its own rmtree runs after become_root(), so `mkosi clean`
+	# can still remove them, while the plain `rm -rf build` at the end cannot.
+	# Without these the userspace layouts survive `make clean` every time.
 	$(MKOSI) --profile userspace clean
+	$(MKOSI) --profile developer clean
 	rm -rf build

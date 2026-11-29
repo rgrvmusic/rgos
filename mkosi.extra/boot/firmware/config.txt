@@ -1,46 +1,53 @@
 # RegrooveOS - Raspberry Pi firmware configuration
 #
-# A single file covers Pi 4, Pi 5, CM4, CM5 and Pi Zero 2 W. The Pi firmware
-# supports conditional filters, so board-specific settings go in a [pi4] /
-# [pi5] / [cm4] / [cm5] / [pi02] section rather than needing per-board image
-# variants. The original Pi Zero / Zero W is ARMv6 and cannot boot this arm64
-# image at all.
+# A single file covers Pi 3, Pi 4, Pi 5, CM4, CM5 and Pi Zero 2 W. The
+# firmware supports conditional filters, so board-specific settings go in a
+# [pi3] / [pi4] / [pi5] / [pi02] section rather than needing per-board image
+# variants. The firmware also resolves the console alias, so the command line
+# itself needs no per-board copy (see below). The original Pi Zero / Zero W is
+# ARMv6 and cannot boot this arm64 image at all.
 #
 # Note that the filters are not mutually exclusive: a CM4 matches both
 # [pi4] and [cm4].
 
 arm_64bit=1
 
-# Serial console. cmdline.txt names exactly ONE ttyAMA port, and that is a
-# correctness requirement rather than a preference.
+# Serial console. cmdline.txt says console=serial0,115200 and does not name a
+# tty. serial0 is a device-tree alias, and the VideoCore firmware resolves it
+# to the board's user-accessible UART before handing the command line to the
+# kernel: it replaces the alias with that port's driver name. The vendored
+# start.elf and start4.elf carry the substitution (=serial%d, =ttyS0,
+# =ttyAMA%d); the Pi 5 bootloader does the equivalent for its UART layout.
 #
-# On a Pi 4 the PL011 at 7e201000 does not enumerate as ttyAMA0. The shipped
-# device tree aliases serial1 to it (serial0 is the mini-UART at 7e215040),
-# and under QEMU it registers as ttyAMA1 -- the kernel log says
-# "fe201000.serial: ttyAMA1 at MMIO 0xfe201000 ... is a PL011 rev3".
+# That is what lets one cmdline.txt cover boards whose PL011 enumerates
+# differently:
 #
-# Listing console=ttyAMA0 as well, as a hedge, is what stops the console from
-# existing at all:
+#   * Pi 4 / CM4: the PL011 has the serial1 alias and is ttyAMA1. Under QEMU
+#     the log says "fe201000.serial: ttyAMA1 at MMIO 0xfe201000 ...".
+#   * Pi 3 / CM3: serial0 is the PL011, so it is ttyAMA0.
+#   * Pi 5 / CM5: the board names its UARTs differently again (the tree has
+#     no serial0 alias, it has serial10); the firmware's resolution is what
+#     keeps this line valid there.
+#   * Pi Zero 2 W: the stock tree leaves the header on the mini UART, so the
+#     firmware would resolve serial0 there; the [pi02] overlay below moves the
+#     PL011 to GPIO 14/15 so the resolved console is the PL011.
 #
-#   * printk's try_enable_preferred_console() walks the console= list and
-#     returns on the first *name* match, so only the ttyAMA0 entry is ever
-#     tried and the ttyAMA1 entry is not reached.
-#   * pl011_console_setup() then does
-#         uap = amba_ports[co->index];  if (!uap) return -ENODEV;
-#     and there is no port 0.
-#   * -ENODEV is not -ENOENT, so register_console() skips its
-#     platform-default fallback and gives up silently: no "console [ttyAMA1]
-#     enabled" and no "disabled" line either.
+# There is no single literal tty name that is right on all of them, which is
+# why the name is not written down. Exactly one serial console is still
+# load-bearing: printk's try_enable_preferred_console() stops at the first
+# console= name it matches, so adding a second name that does not exist on the
+# board prevents any console from registering at all (the kernel path is in
+# the tools/qemu-test.sh header). One alias, resolved per board, gives the
+# single-name requirement and the single deliverable together.
 #
-# The result is a serial port that registers as a tty and never as a console,
-# so nothing can log in on it and console-getty.service never runs. Measured
-# both ways under QEMU: with both names there is no console at all, with
-# ttyAMA1 alone the log says "printk: legacy console [ttyAMA1] enabled".
+# The firmware substitution does not happen under QEMU, which emulates no
+# VideoCore. tools/qemu-test.sh therefore injects the concrete ttyAMA1 its Pi 4
+# device tree produces; that is a test-only substitution, not the shipped
+# configuration.
 #
-# So this file pairs with cmdline.txt, which says console=tty1
-# console=ttyAMA1,115200. tty1 comes first so that ttyAMA1, being last, is the
-# preferred console -- that is what makes /dev/console the serial port, which
-# is in turn what console-getty.service logs in on. If the PL011 ever fails to
+# tty1 comes first so that the serial port, being last, is the preferred
+# console -- that is what makes /dev/console the serial port, which is in turn
+# what console-getty.service logs in on. If the serial console fails to
 # register, tty1 remains the console and the box is still reachable over HDMI
 # rather than not at all.
 #
@@ -48,12 +55,6 @@ arm_64bit=1
 # enable_uart=1 moves BT onto the mini-UART so the PL011 is free for GPIO
 # 14/15. Audio does not go through it; this is only a trade if BT audio is
 # ever wanted.
-#
-# A Zero 2 W needs one more step: its device tree wires the PL011 to GPIO
-# 30-33, the Bluetooth module, and leaves the header on the mini UART. The
-# [pi02] overlay at the bottom of this file disables Bluetooth and puts the
-# PL011 back on GPIO 14/15, so ttyAMA1 is the header console on this board
-# too. Without it the kernel console would follow the Bluetooth wiring.
 enable_uart=1
 
 # The firmware's own audio driver is not wanted -- rehosted firmwares drive
@@ -101,6 +102,18 @@ kernel=kernel8.img
 force_eeprom_read=0
 dtoverlay=iqaudio-dacplus
 
+# --- Pi 3 / CM3 (BCM2837) -------------------------------------------------
+[pi3]
+# Display. BCM2837 has the same BCM2835-class display block as BCM2710, so
+# the generic overlay is the correct flavour; the per-SoC names used below are
+# a BCM2711/BCM2712 requirement (see the note above). Pin CMA to 64MB for the
+# same reason as the Zero 2 W: the default is 256MB, half of a 512MB board.
+dtoverlay=vc4-kms-v3d,cma-64
+
+# No dwc2 overlay here. Unlike the CM4 and the Zero 2 W, the Pi 3 device tree
+# already sets its OTG controller to host mode, so the USB port works without
+# help from config.txt.
+
 # --- Pi 4 / CM4 (BCM2711) -------------------------------------------------
 [pi4]
 # Display: the BCM2711 flavour of KMS (see the note at the top).
@@ -143,10 +156,10 @@ dtoverlay=vc4-kms-v3d,cma-64
 dtoverlay=dwc2,dr_mode=host
 
 # Console. The stock device tree puts the PL011 on GPIO 30-33, wired to the
-# Bluetooth module, and leaves the header on the mini UART (ttyS0). The
-# PL011 is ttyAMA1 (serial1), which is the name cmdline.txt uses, so without
-# this overlay the kernel console would land on Bluetooth and the header
-# would have no getty. zero2w-uart disables Bluetooth and returns the PL011
-# to GPIO 14/15, keeping the alias and therefore the ttyAMA1 name. See
-# kernel/overlays/zero2w-uart.dts.
+# Bluetooth module, and leaves the header on the mini UART (ttyS0). cmdline.txt
+# asks for serial0 rather than a fixed name, but on the stock tree the
+# user-accessible port is that header mini UART, so the console would not be
+# the PL011 the rest of the image expects. zero2w-uart disables Bluetooth and
+# returns the PL011 to GPIO 14/15, keeping its serial1 alias and therefore
+# its ttyAMA1 name. See kernel/overlays/zero2w-uart.dts.
 dtoverlay=zero2w-uart

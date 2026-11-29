@@ -35,13 +35,15 @@
 #     the image uses root=PARTUUID= rather than /dev/mmcblk0p2.
 #   * The QEMU SD size must be a power of two, and mkosi sizes the image to
 #     its contents, so a throwaway copy is grown to the next power of two.
-#   * console=ttyAMA1, and ONLY ttyAMA1. On a Pi 4 the PL011 at 7e201000
-#     registers as ttyAMA1, because the shipped DTB aliases serial1 to it
-#     (serial0 is the mini-UART at 7e215040, whose 8250 driver fails to
-#     probe under QEMU). Passing both names looks like a safe hedge and is
-#     the opposite: it is what stops any console from registering at all.
-#     See CONSOLE= below for the mechanism, which was read out of this
-#     kernel rather than guessed.
+#   * console=ttyAMA1, and ONLY ttyAMA1. The shipped cmdline.txt asks for
+#     console=serial0 and lets the firmware resolve the alias, but QEMU runs
+#     no VideoCore, so the harness substitutes the name the Pi 4 DTB would
+#     produce: the PL011 at 7e201000 registers as ttyAMA1, because the
+#     shipped DTB aliases serial1 to it (serial0 is the mini-UART at
+#     7e215040, whose 8250 driver fails to probe under QEMU). Passing both
+#     names looks like a safe hedge and is the opposite: it is what stops any
+#     console from registering at all. See CONSOLE= below for the mechanism,
+#     which was read out of this kernel rather than guessed.
 #   * The SHIPPED device tree cannot give QEMU a console, and this is the
 #     single most misleading thing about this harness. The PL011 takes its
 #     uartclk from cprman, whose rates come from the firmware mailbox; QEMU
@@ -161,7 +163,9 @@ fi
 # enumerate as mmcblk0 under emulation (see the header). quiet is dropped and
 # loglevel raised so the boot is actually readable.
 #
-# Exactly one console name, and this is load-bearing rather than tidy.
+# Exactly one console name, and this is load-bearing rather than tidy. This is
+# the firmware's serial0 resolution for the Pi 4 DTB, written out because QEMU
+# has no VideoCore to do it.
 # Listing console=ttyAMA0 as well does not degrade gracefully -- it prevents
 # the serial console from existing, and the boot then looks healthy while
 # being impossible to log in to. The path, read out of this kernel:
@@ -260,5 +264,8 @@ if ! grep -q 'legacy console \[ttyAMA[01]\] enabled' "$LOG"; then
 fi
 
 echo
+# sed, not head, for the limit: under `set -o pipefail` a head that exits
+# early sends SIGPIPE to grep, so a long but healthy boot log made this
+# harness exit 141 and `make qemu-test` report failure. sed reads to EOF.
 grep -E 'Linux version|PREEMPT_RT|mmc[0-9]|EXT4-fs .*mounted|systemd\[1\]|Reached target|login:' \
-     "$LOG" | head -30 | sed 's/^/  /'
+     "$LOG" | sed -n '1,30p' | sed 's/^/  /'

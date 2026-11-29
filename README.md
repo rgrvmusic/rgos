@@ -13,6 +13,7 @@ Zero W are ARMv6 and cannot run this arm64 image at all.
 ```
 mkosi.conf                       shared configuration (Debian trixie, arm64)
 mkosi.profiles/dev.conf          on-device tooling, plus a login path
+mkosi.profiles/userspace.conf    userspace-only OCI image, no kernel
 mkosi.repart/
     00-boot.conf                 vfat boot partition - firmware + kernel
     10-root.conf                 ext4 root
@@ -26,6 +27,7 @@ mkosi.extra/                     files copied verbatim into the image root
     usr/lib/systemd/system-preset/50-regrooveos.preset
                                  enables the serial console getty
 mkosi.finalize                   stages the built kernel and modules into the image
+mkosi.userspace.finalize         root-filesystem changes shared by both outputs
 firmware/                        vendored Pi boot firmware (1.20250305)
 kernel/
     rt.fragment                  CONFIG_PREEMPT_RT + no-initramfs requirements
@@ -37,11 +39,13 @@ tools/
     qemu-test.sh                 boots it under QEMU
     qemu-dtb-fixture.py          makes the PL011 usable under QEMU - test only
 docs/os-base-decision.md         the ADR: why Debian + mkosi
+.github/workflows/               image CI, and the userspace container push
 ```
 
-mkosi names its output `<ImageId>_<ImageVersion>.raw`, so the artifacts are
-`build/regrooveos_1.raw` and `build/regrooveos-dev_1.raw`. The `_1` comes from
-`ImageVersion=1` in `mkosi.conf` and is easy to miss.
+mkosi names its output `<ImageId>_<ImageVersion>.raw`, so the disk artifacts
+are `build/regrooveos_1.raw` and `build/regrooveos-dev_1.raw`. The `_1` comes
+from `ImageVersion=1` in `mkosi.conf` and is easy to miss. The userspace
+output changes format, so it is a directory: `build/rgos-userspace_1/`.
 
 
 ## Prerequisites
@@ -78,6 +82,7 @@ which honours both.
 make summary     # cheapest sanity check: prints the resolved configuration
 make kernel      # Raspberry Pi tree + PREEMPT_RT; slow, first run fetches the tree
 make build       # produces build/regrooveos_1.raw
+make userspace   # produces build/rgos-userspace_1/; no kernel needed
 ```
 
 `make build` will refuse to run if the kernel has not been staged - an image
@@ -118,6 +123,40 @@ never loads `kernel8.img` from the FAT partition;
 `strings qemu-system-aarch64 | grep -c kernel8.img` returns 0. The kernel is
 injected with `-kernel` instead, so the entire Pi boot chain is skipped.
 Firmware, HDMI and realtime behaviour stay hardware-only questions.
+
+
+## Userspace container
+
+`make userspace` builds the same Debian root filesystem as the disk image,
+with `Format=oci` instead of a partitioned disk: no kernel, device trees,
+modules or boot partition. mkosi writes an OCI image layout to
+`build/rgos-userspace_1/`, and the generated image config runs `/sbin/init`,
+so a container brings up the same systemd userspace.
+
+It does not need `make kernel`. `mkosi.finalize` hands over to
+`mkosi.userspace.finalize` before the kernel staging, recognising the profile
+by its `ImageId=rgos-userspace` (exported as `IMAGE_ID`). That finalize is
+also sourced at the end of the disk build, so the root-filesystem settings do
+not diverge between the two outputs. For the container it additionally masks
+`boot-firmware.mount`, whose partition does not exist outside the disk image.
+
+mkosi 24.3 leaves the layout directory owned by its sandbox uid, not by the
+invoking user: it only chowns outputs that are not directories. The files are
+world-readable, so skopeo and podman can use it, and `make clean` removes it
+through `mkosi clean`, which runs with the privileges to delete it.
+
+CI builds the layout on every push to `main` and on `v*` tags
+(`.github/workflows/build-userspace-container.yml`) and pushes
+`ghcr.io/<owner>/rgos-userspace`, tagged `sha-<commit>`, `latest`, and on a
+release tag the version without its leading `v`.
+
+The image is arm64. The base userspace leaves root locked, so the console
+getty is not a login path; use `docker exec` for a shell, as with any
+container whose init is systemd.
+
+```sh
+skopeo inspect docker://ghcr.io/rgrvmusic/rgos-userspace:latest
+```
 
 
 ## Flashing

@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Userspace-only finalize, shared by the disk image and the OCI image.
+#
+# The disk image's mkosi.finalize stages the kernel, device trees, modules and
+# vendored firmware first, then sources this file for the changes that belong
+# to the root filesystem. The OCI userspace (mkosi.profiles/userspace.conf)
+# runs this file directly, because it has no kernel and no boot partition to
+# stage.
+#
+# Keep boot-only work out of this file: it runs for the container too.
+
+set -euo pipefail
+
+: "${BUILDROOT:?mkosi.userspace.finalize must be invoked by mkosi}"
+: "${SRCDIR:?mkosi.userspace.finalize must be invoked by mkosi}"
+
+# The dev profile sets RootPassword=regroove and installs openssh-server, but
+# Debian's sshd defaults to PermitRootLogin prohibit-password, which makes
+# that password useless over the network -- and the network is the only way
+# in when the console is not behaving. Guarded on sshd being present, so the
+# base image, which has no sshd at all, never ships a root-password policy.
+if [ -x "$BUILDROOT/usr/sbin/sshd" ]; then
+    install -d "$BUILDROOT/etc/ssh/sshd_config.d"
+    cat > "$BUILDROOT/etc/ssh/sshd_config.d/10-regroove-dev.conf" <<'EOF'
+# Dev image only; written by mkosi.finalize. Debian's sshd refuses root
+# password logins by default (PermitRootLogin prohibit-password).
+PermitRootLogin yes
+PasswordAuthentication yes
+EOF
+    chmod 0644 "$BUILDROOT/etc/ssh/sshd_config.d/10-regroove-dev.conf"
+fi
+
+# systemd's package enables the first-boot wizard, whose condition is
+# ConditionFirstBoot=yes -- true while /etc/machine-id reads "uninitialized",
+# which is exactly what the image ships. Its ExecStart is
+#
+#     systemd-firstboot --prompt-locale --prompt-keymap --prompt-timezone
+#                       --prompt-root-password
+#
+# with StandardInput/Output/Error=tty, and it is ordered Before=sysinit.target.
+# So on the first boot of every card this image is written to, the boot stops
+# at an interactive prompt on /dev/console. On this cmdline /dev/console is
+# ttyAMA1, the serial port: the HDMI console shows kernel messages and then
+# nothing, no keystroke is possible, sysinit.target never completes, and no
+# getty starts anywhere. The journal simply ends.
+#
+# Masked rather than preset-disabled: a mask shadows the vendor unit no matter
+# what `systemctl preset-all` decides, and the image is already configured
+# (hostname, locale defaults, root password in the dev profile), so there is
+# nothing for the wizard to ask. systemd still generates a machine-id on boot.
+ln -sf /dev/null "$BUILDROOT/etc/systemd/system/systemd-firstboot.service"
+
+# DHCP must never hold up the boot. 20-wired.network marks the link
+# RequiredForOnline=no for that reason, but on systemd 257 that is not enough
+# and is in fact worse than nothing: with the only managed link marked "not
+# required", networkd reports its Online state as "unknown", and
+# systemd-networkd-wait-online then has no link it considers online. It sits
+# for its full 120-second timeout, fails, leaves is-system-running at
+# "degraded", and every unit ordered after network-online.target (podman's
+# auto-update among them) waits out those two minutes.
+#
+# Masking the wait-online unit makes network-online.target a no-op: it is
+# reached immediately whether or not a cable is present, DHCP keeps running
+# in the background, and the address appears as soon as a server answers.
+ln -sf /dev/null \
+   "$BUILDROOT/etc/systemd/system/systemd-networkd-wait-online.service"
+
+# systemd-sysupdate is upstream's unattended update machinery, and the built
+# image tree comes out with both timers enabled in
+# /etc/systemd/system/timers.target.wants/. They then fire on boot and every
+# few hours: systemd-sysupdate.service scans the transfer definitions under
+# /etc/sysupdate.d, and systemd-sysupdate-reboot.service calls
+# `systemd-sysupdate reboot` daily at 04:10 plus up to 30 minutes of jitter.
+#
+# This image has no transfer definitions and no A/B update mechanism --
+# firmware and userspace are replaced by reflashing a card -- so the timers
+# only wake the device for an update with nothing to do, and the reboot unit
+# is a reboot trigger on something meant to stay up and make sound. Mask all
+# four, service and timer, so neither the schedule nor a manual start can run
+# them; a mask also survives `systemctl preset-all`, which is why this is a
+# mask rather than a preset of our own.
+for unit in systemd-sysupdate.service systemd-sysupdate.timer \
+            systemd-sysupdate-reboot.service systemd-sysupdate-reboot.timer; do
+    ln -sf /dev/null "$BUILDROOT/etc/systemd/system/$unit"
+done
+
+# DNS. networkd is a DHCP client, not a resolver: it records the nameservers
+# it receives in its own link state and stops there. systemd-resolved is what
+# turns them into something glibc can use, and Debian's package deliberately
+# does not take over /etc/resolv.conf on install. Left alone, the image has no
+# /etc/resolv.conf at all -- DHCP works (address, gateway, even "DNS:" in
+# networkctl status) but every name lookup fails. Verified on 10.0.21.176.
+#
+# The stub listens on 127.0.0.53 and forwards to the per-link servers, so a
+# lease change needs no rewriting of resolv.conf. The wants symlink is created
+# explicitly rather than trusting a preset to enable the unit on every
+# distribution version.
+if [ -x "$BUILDROOT/usr/lib/systemd/systemd-resolved" ]; then
+    install -d "$BUILDROOT/etc/systemd/system/multi-user.target.wants"
+    ln -sf /usr/lib/systemd/system/systemd-resolved.service \
+       "$BUILDROOT/etc/systemd/system/multi-user.target.wants/systemd-resolved.service"
+    ln -sfn ../run/systemd/resolve/stub-resolv.conf \
+       "$BUILDROOT/etc/resolv.conf"
+else
+    echo "warning: systemd-resolved is not installed -- DHCP supplies the" >&2
+    echo "         link's nameservers, but nothing writes /etc/resolv.conf and" >&2
+    echo "         every name lookup on the device will fail." >&2
+fi
+
+# The boot partition does not exist in the OCI userspace, which is a root
+# filesystem and nothing else. boot-firmware.mount is wanted by local-fs.target
+# and its What= names a partition UUID no container will ever have, so left
+# alone it costs the 90-second device timeout and leaves local-fs degraded.
+# Mask it only for the OCI build, recognised by its ImageId; the disk image
+# still needs the mount.
+if [ "${IMAGE_ID:-}" = rgos-userspace ]; then
+    ln -sf /dev/null "$BUILDROOT/etc/systemd/system/boot-firmware.mount"
+fi

@@ -3,6 +3,7 @@
 #   make kernel          build the PREEMPT_RT Raspberry Pi kernel
 #   make build           build the disk image
 #   make dev             build the development image
+#   make userspace       build the userspace-only OCI image (no kernel needed)
 #   make summary         print the fully resolved mkosi configuration
 #   make check-image     inspect a built image without booting it; catches
 #                        a kernel/module version mismatch, a bad fstab, a
@@ -28,13 +29,14 @@ PROFILE_ARG = $(if $(PROFILE),--profile $(PROFILE),)
 # mkosi names its output <ImageId>_<ImageVersion>.raw, and both settings live
 # in mkosi.conf. The version suffix is easy to miss: the file is
 # build/regrooveos_1.raw, not build/regrooveos.raw, and the dev profile
-# overrides ImageId, giving build/regrooveos-dev_1.raw. Keep this in step
-# with mkosi.conf's ImageVersion.
+# overrides ImageId, giving build/regrooveos-dev_1.raw. The userspace
+# profile changes the format, so its output is a directory,
+# build/rgos-userspace_1/. Keep this in step with mkosi.conf's ImageVersion.
 # Overridable so the checks can be pointed at a dev image or a downloaded one.
 IMAGE    ?= build/regrooveos_1.raw
 DEV_IMAGE ?= build/regrooveos-dev_1.raw
 
-.PHONY: build dev kernel summary shell run check-image qemu-test qemu-run dev-run clean
+.PHONY: build dev userspace kernel summary shell run check-image qemu-test qemu-run dev-run clean
 
 build:
 	@echo ">> mkosi $(PROFILE_ARG) -f build   [PROFILE='$(PROFILE)']"
@@ -44,6 +46,12 @@ build:
 # building it if the kernel is missing, so let the error surface early.
 dev: PROFILE := dev
 dev: build
+
+# The OCI userspace is the same tree without kernel or boot partition, so it
+# does not need `make kernel`. It reuses the package cache the disk builds
+# populate, which is why it is cheap next to an image build.
+userspace: PROFILE := userspace
+userspace: build
 
 kernel:
 	./kernel/build.sh
@@ -88,4 +96,10 @@ run:
 
 clean:
 	$(MKOSI) $(PROFILE_ARG) clean
+	# The OCI output is a directory, and mkosi leaves it owned by the sandbox
+	# uid: finalize_staging chowns only outputs that are not directories. Its
+	# own rmtree runs after become_root(), so `mkosi clean` can still remove
+	# it, while the plain `rm -rf build` at the end cannot. Without this the
+	# userspace layout survives `make clean` every time.
+	$(MKOSI) --profile userspace clean
 	rm -rf build

@@ -1,0 +1,132 @@
+# Build the RegrooveOS userspace as an OCI image and push it to the GitHub
+# Container Registry.
+#
+# This is the root filesystem, not the disk image: mkosi builds the same
+# Debian arm64 tree with Format=oci (mkosi.profiles/userspace.conf), so there
+# is no kernel, no device trees and no boot partition. It is cheap next to
+# build-image.yml, which has to build the PREEMPT_RT kernel first.
+#
+# The image is pushed to ghcr.io/<owner>/rgos-userspace. The workflow token
+# gets packages: write below, which is what lets it create the package on the
+# first run; no personal access token is stored in the repository.
+#
+# Triggers:
+#   * pushes to main
+#   * v* tag pushes
+#   * manual run
+#
+# Path filters are deliberately not used. They would also apply to tag pushes,
+# and a release tag would then silently skip the image if its commit did not
+# touch one of the listed paths.
+
+name: Build userspace container
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-userspace-container-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  userspace:
+    name: userspace OCI image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OCI_DIR: build/rgos-userspace_1
+
+    steps:
+      - name: Check out the tree
+        uses: actions/checkout@v4
+
+      # mkosi runs aarch64 binaries from the image while assembling it (dpkg
+      # maintainer scripts, systemctl --root). That needs a binfmt handler on
+      # the runner kernel. The handler is registered on the host, so it also
+      # applies inside the build container below.
+      - name: Register the aarch64 binfmt handler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          sudo systemctl restart systemd-binfmt
+          test -f /proc/sys/fs/binfmt_misc/qemu-aarch64
+
+      # Ubuntu 24.04 ships mkosi 20.2, older than this tree's MinimumVersion.
+      # Debian trixie has mkosi 25.3, and it is the distribution the userspace
+      # is built from. The container is privileged because mkosi sets up
+      # mounts and namespaces while assembling the root filesystem.
+      - name: Build the OCI userspace
+        run: |
+          docker run --privileged --rm \
+            -v "$PWD:/work" -w /work \
+            debian:trixie-slim bash -euxc '
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y \
+                --no-install-recommends \
+                  mkosi bubblewrap qemu-user-static \
+                  debian-archive-keyring ca-certificates
+              mkosi --profile userspace -f build
+              # The container ran as root. The push step runs as the runner
+              # user and must be able to read the layout.
+              chown -R "$(stat -c %u /work):$(stat -c %g /work)" /work/build
+            '
+
+      # mkosi writes an OCI image layout, whose index.json entries have no
+      # ref.name annotation. skopeo addresses manifests inside a layout by
+      # tag, so name the single manifest "latest" before copying it.
+      - name: Name the layout manifest
+        run: |
+          test -f "$OCI_DIR/index.json"
+          python3 - "$OCI_DIR/index.json" <<'PY'
+          import json
+          import sys
+
+          path = sys.argv[1]
+          with open(path) as f:
+              index = json.load(f)
+
+          manifests = index.get("manifests", [])
+          if len(manifests) != 1:
+              raise SystemExit(f"expected one manifest, found {len(manifests)}")
+          annotations = manifests[0].setdefault("annotations", {})
+          annotations["org.opencontainers.image.ref.name"] = "latest"
+
+          with open(path, "w") as f:
+              json.dump(index, f)
+          PY
+          sudo apt-get install -y --no-install-recommends skopeo
+          skopeo inspect "oci:$OCI_DIR:latest" | jq -e '.Architecture == "arm64"'
+
+      - name: Push to the container registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # GHCR repository names are lowercase; the owner is, but do not rely
+          # on it for a fork or an organisation with mixed case.
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rgos-userspace"
+
+          tags="sha-${GITHUB_SHA::12}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tags="$tags ${GITHUB_REF_NAME#v} latest"
+          else
+            tags="$tags latest"
+          fi
+
+          echo "$GH_TOKEN" | skopeo login ghcr.io \
+            -u "$GITHUB_ACTOR" --password-stdin
+
+          for tag in $tags; do
+            echo "pushing $image:$tag"
+            skopeo copy --all "oci:$OCI_DIR:latest" "docker://$image:$tag"
+          done

@@ -6,7 +6,15 @@
 /kernel/linux/
 /kernel/download/
 /kernel/out/
+/kernel/out-rk3566/
 /kernel/.extract.*
+
+# U-Boot source, download cache and build/staged output.
+/u-boot/src/
+/u-boot/download/
+/u-boot/build/
+/u-boot/out/
+/u-boot/.extract.*
 
 # Never commit signing keys.
 /mkosi.key

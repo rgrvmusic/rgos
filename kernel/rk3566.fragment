@@ -1,0 +1,40 @@
+# Rockchip RK3566 / Anbernic RG353V kernel configuration fragment.
+#
+# Merged over the arm64 defconfig together with rt.fragment. The arm64
+# defconfig already provides the Rockchip clock, PMIC, MMC, DSI, audio,
+# Wi-Fi and USB support; this fragment adds the board-specific drivers that
+# are not selected there.
+
+# --- Display and input ----------------------------------------------------
+#
+# Two RG353V panel revisions exist. U-Boot rewrites the panel compatible
+# from the DSI panel ID before boot:
+#   NV3051D panel (ID 0x3052, the default in the RG353V DTS)
+#   ST7703 panel (ID 0x3821, compatible anbernic,rg353v-panel-v2)
+# ST7703 is already enabled in the arm64 defconfig; NV3051D is not.
+CONFIG_DRM_PANEL_NEWVISION_NV3051D=m
+
+# Hynitron CST340 touchscreen on i2c2.
+CONFIG_TOUCHSCREEN_HYNITRON_CSTXXX=m
+
+# ADC joystick and ADC keys on the SARADC. The arm64 defconfig leaves the
+# joystick menu disabled, and JOYSTICK_ADC is only visible inside it.
+CONFIG_INPUT_JOYSTICK=y
+CONFIG_JOYSTICK_ADC=m
+
+# --- Wireless -------------------------------------------------------------
+#
+# RTL8821CS on sdmmc2. Debian's firmware-realtek package supplies the
+# rtw88 and rtl_bt firmware files.
+CONFIG_RTW88=m
+CONFIG_RTW88_8821CS=m
+CONFIG_BT_HCIUART_RTL=y
+
+# --- Boot without an initramfs -------------------------------------------
+#
+# Keep the RK3566 MMC controllers built in so root on TF1 does not depend
+# on module loading. The arm64 defconfig already sets these; repeat them
+# here so the requirement is explicit and checked by kernel/build.sh.
+CONFIG_MMC_DW_ROCKCHIP=y
+CONFIG_MMC_SDHCI_OF_DWCMSHC=y
+CONFIG_EXT4_FS=y

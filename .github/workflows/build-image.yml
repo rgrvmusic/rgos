@@ -31,6 +31,8 @@ on:
         options:
           - dev
           - base
+          - rg353v-dev
+          - rg353v
   push:
     tags:
       - 'v*'
@@ -102,14 +104,29 @@ jobs:
                   build-essential gcc-aarch64-linux-gnu \
                   binutils-aarch64-linux-gnu \
                   bc bison flex libssl-dev libelf-dev dwarves \
+                  swig python3-dev python3-setuptools python3-pyelftools \
+                  uuid-dev \
                   rsync cpio kmod xz-utils perl python3 diffutils curl \
                   gzip tar
-              make kernel
-              if [ "$PROFILE" = dev ]; then
-                make dev
-              else
-                make build
-              fi
+              case "$PROFILE" in
+                rg353v|rg353v-dev)
+                  make uboot
+                  make kernel-rg353v
+                  if [ "$PROFILE" = rg353v-dev ]; then
+                    make rg353v-dev
+                  else
+                    make rg353v
+                  fi
+                  ;;
+                *)
+                  make kernel
+                  if [ "$PROFILE" = dev ]; then
+                    make dev
+                  else
+                    make build
+                  fi
+                  ;;
+              esac
               # The container ran as root, so build/ and the image are
               # root-owned with mode 0755. Later steps run as the runner user
               # and must be able to write the checksum next to the image and
@@ -122,11 +139,12 @@ jobs:
       # boot partition, so a broken image does not become a published artifact.
       - name: Inspect the image
         run: |
-          if [ "$PROFILE" = dev ]; then
-            raw=build/regrooveos-dev_1.raw
-          else
-            raw=build/regrooveos_1.raw
-          fi
+          case "$PROFILE" in
+            dev)         raw=build/regrooveos-dev_1.raw ;;
+            rg353v-dev)  raw=build/regrooveos-rg353v-dev_1.raw ;;
+            rg353v)      raw=build/regrooveos-rg353v_1.raw ;;
+            *)           raw=build/regrooveos_1.raw ;;
+          esac
           ls -lh "$raw"
           sudo env IMAGE="$raw" make check-image
           (cd build && sha256sum "$(basename "$raw")" > "$(basename "$raw").sha256")

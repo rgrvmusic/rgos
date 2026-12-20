@@ -28,11 +28,12 @@
 # It runs agetty on /dev/console, and /dev/console is whichever tty the kernel
 # made the preferred console: the last console= on the command line that
 # registered successfully. cmdline.txt names that console as serial0, which
-# the firmware resolves to the board's user-accessible UART: ttyAMA1 on a Pi 4,
-# and on a Zero 2 W after the [pi02] overlay moves the PL011 to the header;
-# ttyAMA0 on a Pi 3. Naming a tty directly (serial-getty@ttyAMA1.service)
-# would hard-code one board; this follows the board instead, which is the same
-# reason config.txt is one file for every board.
+# the firmware resolves through the device-tree alias: ttyS0 where the mini
+# UART is primary (Pi 4 / CM4), and ttyAMA0 on a Zero 2 W or CM0 after the
+# [pi02] disable-bt overlay moves the PL011 to the header and rewrites the
+# alias. Naming a tty directly (serial-getty@ttyAMA0.service) would hard-code
+# one board; this follows the board instead, which is the same reason
+# config.txt is one file for every board.
 #
 # This is needed because systemd's getty generator did not create a serial
 # getty on its own, even though systemd-getty-generator(8) states that

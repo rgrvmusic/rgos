@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# mkosi.postoutput -- runs after mkosi has written the output image and
+# before it is moved out of the staging directory.
+#
+# For the RG353V / RG353VS disk images, write the mainline U-Boot blob into
+# the image at sector 64. The combined u-boot-rockchip.bin places the
+# idbloader at its start (32 KiB) and u-boot.itb at offset 0x7f8000 (so 8 MiB
+# on disk), which fits the reserved loader region before the 16 MiB boot
+# partition. The GPT partition table and filesystems are already written by
+# repart; the raw loader sectors are patched, and partition 2 (boot) is marked
+# Legacy BIOS Bootable so U-Boot's `bootflow scan -lb` finds extlinux there
+# instead of falling back to partition 1 (the raw loader region).
+#
+# All other images (Raspberry Pi, OCI userspaces) are left untouched.
+
+set -euo pipefail
+
+: "${SRCDIR:?mkosi.postoutput must be invoked by mkosi}"
+: "${OUTPUTDIR:?mkosi.postoutput must be invoked by mkosi}"
+: "${MKOSI_CONFIG:?mkosi.postoutput must be invoked by mkosi}"
+
+IMAGE_ID=$(python3 -c \
+    'import json,sys; print(json.load(open(sys.argv[1])).get("ImageId", ""))' \
+    "$MKOSI_CONFIG")
+
+case "$IMAGE_ID" in
+    regrooveos-rg353v | regrooveos-rg353v-dev) ;;
+    *) exit 0 ;;
+esac
+
+OUTPUT_NAME=$(python3 -c \
+    'import json,sys; print(json.load(open(sys.argv[1])).get("Output", ""))' \
+    "$MKOSI_CONFIG")
+if [ -z "$OUTPUT_NAME" ]; then
+    echo "error: mkosi config has no Output name for $IMAGE_ID" >&2
+    exit 1
+fi
+
+IMAGE="$OUTPUTDIR/$OUTPUT_NAME.raw"
+UBOOT="$SRCDIR/u-boot/out/u-boot-rockchip.bin"
+
+if [ ! -f "$IMAGE" ]; then
+    echo "error: expected disk image $IMAGE not found" >&2
+    exit 1
+fi
+if [ ! -f "$UBOOT" ]; then
+    cat >&2 <<'EOF'
+
+error: no U-Boot image at u-boot/out/u-boot-rockchip.bin
+
+The RG353V image would have no bootloader. Build U-Boot first:
+
+    make uboot
+    make rg353v
+
+EOF
+    exit 1
+fi
+
+size=$(stat -c %s "$UBOOT")
+# The boot partition starts at sector 32768 (16 MiB); U-Boot starts at
+# sector 64 (32 KiB).
+max=$(( (32768 - 64) * 512 ))
+if [ "$size" -gt "$max" ]; then
+    echo "error: u-boot-rockchip.bin is $size bytes; exceeds the 16 MiB loader region" >&2
+    exit 1
+fi
+
+command -v sgdisk >/dev/null 2>&1 || {
+    echo "error: sgdisk not found (install gdisk); it is needed to mark the boot partition bootable" >&2
+    exit 1
+}
+
+echo "==> writing U-Boot to $IMAGE at sector 64"
+dd if="$UBOOT" of="$IMAGE" bs=512 seek=64 conv=notrunc status=none
+
+# Mark the boot partition (partition 2) Legacy BIOS Bootable (GPT attribute
+# bit 2). systemd-repart does not keep this low attribute bit through Flags=.
+echo "==> marking boot partition bootable"
+sgdisk -A 2:set:2 "$IMAGE" >/dev/null
+attrs=$(sgdisk -i 2 "$IMAGE" 2>/dev/null | sed -n 's/^Attribute flags: //p')
+if [ -z "$attrs" ] || [ $(( 0x${attrs:-0} & 4 )) -eq 0 ]; then
+    echo "error: boot partition is not marked Legacy BIOS Bootable (flags '$attrs')" >&2
+    exit 1
+fi
+
+# Verify the bytes that landed in the image match the source blob.
+readback=$(dd if="$IMAGE" bs=512 skip=64 count=$(( (size + 511) / 512 )) \
+    status=none | head -c "$size" | sha256sum | awk '{print $1}')
+expected=$(sha256sum "$UBOOT" | awk '{print $1}')
+if [ "$readback" != "$expected" ]; then
+    echo "error: U-Boot write verification failed for $IMAGE" >&2
+    exit 1
+fi

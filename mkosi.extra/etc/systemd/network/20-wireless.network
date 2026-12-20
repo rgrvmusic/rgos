@@ -1,4 +1,5 @@
-# The Pi Zero 2 W has no Ethernet, so Wi-Fi is its only network path.
+# The Pi Zero 2 W and CM0 have no Ethernet, so Wi-Fi is their only network
+# path.
 #
 # systemd-networkd does not associate with an access point itself. On the dev
 # image, wpa_supplicant does that; this file only takes the resulting wlan0

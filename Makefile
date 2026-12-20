@@ -1,14 +1,19 @@
 # RegrooveOS
 #
 #   make kernel          build the PREEMPT_RT Raspberry Pi kernel
-#   make build           build the disk image
-#   make dev             build the development image
+#   make build           build the Pi disk image
+#   make dev             build the Pi development image
+#   make kernel-rg353v   build the PREEMPT_RT RK3566 kernel for RG353V
+#   make uboot           build mainline U-Boot for RG353V
+#   make rg353v          build the RG353V disk image
+#   make rg353v-dev      build the RG353V development image
 #   make userspace       build the userspace-only OCI image (no kernel needed)
 #   make developer       the same OCI image with the dev tooling and login
 #   make summary         print the fully resolved mkosi configuration
 #   make check-image     inspect a built image without booting it; catches
 #                        a kernel/module version mismatch, a bad fstab, a
 #                        unit systemd will not parse
+#   make check-image-rg353v  inspect the built RG353V image
 #   make qemu-test       boot the image's kernel+rootfs under QEMU
 #   make qemu-run        same, with the console handed to you
 #   make dev-run         the above, on the dev image (the only login path)
@@ -37,8 +42,10 @@ PROFILE_ARG = $(if $(PROFILE),--profile $(PROFILE),)
 # Overridable so the checks can be pointed at a dev image or a downloaded one.
 IMAGE    ?= build/regrooveos_1.raw
 DEV_IMAGE ?= build/regrooveos-dev_1.raw
+RG353V_IMAGE ?= build/regrooveos-rg353v_1.raw
+RG353V_DEV_IMAGE ?= build/regrooveos-rg353v-dev_1.raw
 
-.PHONY: build dev userspace developer kernel summary shell run check-image qemu-test qemu-run dev-run clean
+.PHONY: build dev userspace developer kernel kernel-rg353v uboot rg353v rg353v-dev summary shell run check-image check-image-rg353v qemu-test qemu-run dev-run clean
 
 build:
 	@echo ">> mkosi $(PROFILE_ARG) -f build   [PROFILE='$(PROFILE)']"
@@ -56,13 +63,32 @@ userspace: PROFILE := userspace
 userspace: build
 
 # The developer OCI image is the dev profile with an OCI output. The profile
-# includes dev.conf itself (mkosi 24.3 has a single Profile= setting), so this
-# is still one --profile argument.
+# is a directory whose mkosi.conf symlinks to dev.conf (mkosi 24.3 has a
+# single Profile= setting), so this is still one --profile argument; its
+# mkosi.conf.d drop-in overrides Format and ImageId.
 developer: PROFILE := developer
 developer: build
 
 kernel:
 	./kernel/build.sh
+
+# The RG353V uses the same kernel source and RT config, with the arm64
+# defconfig and rk3566.fragment, staged in kernel/out-rk3566.
+kernel-rg353v:
+	./kernel/build.sh rk3566
+
+# Mainline U-Boot and the Rockchip BL31/TPL blobs in u-boot/rkbin/. The
+# output is patched into the disk image at sector 64 by mkosi.postoutput.
+uboot:
+	./u-boot/build.sh
+
+# Board profiles differ only by ImageId, repart layout and firmware package;
+# the userspace and finalize logic are shared with the Pi images.
+rg353v: PROFILE := rg353v
+rg353v: build
+
+rg353v-dev: PROFILE := rg353v-dev
+rg353v-dev: build
 
 # Prints every setting after profile and drop-in merging. The cheapest way
 # to catch a config mistake without a full build.
@@ -77,6 +103,9 @@ shell:
 # FAT32 / 512-byte-sector properties.
 check-image:
 	./tools/check-image.sh $(IMAGE)
+
+check-image-rg353v:
+	./tools/check-image.sh $(RG353V_IMAGE)
 
 # Kernels and root filesystems get booted here, boot partitions do not:
 # QEMU has no VideoCore emulation, so it cannot run the Pi firmware. Read

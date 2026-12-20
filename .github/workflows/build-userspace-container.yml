@@ -3,9 +3,9 @@
 #
 # These are root filesystems, not disk images: mkosi builds the same Debian
 # arm64 tree with Format=oci (mkosi.profiles/userspace.conf and
-# developer.conf), so there is no kernel, no device trees and no boot
-# partition. They are cheap next to build-image.yml, which has to build the
-# PREEMPT_RT kernel first.
+# mkosi.profiles/developer/), so there is no kernel, no device trees and no
+# boot partition. They are cheap next to build-image.yml, which has to build
+# the PREEMPT_RT kernel first.
 #
 # Two images are published:
 #   * ghcr.io/<owner>/rgos-userspace   the production userspace

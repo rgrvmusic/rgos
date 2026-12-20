@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # check-image.sh -- inspect a built RegrooveOS image without booting it.
 #
-# This is the "userspace-only" test layer: it mounts the image's two
-# partitions read-only on the host and checks the assembled filesystem. It
-# catches the class of defect that is invisible to every build exit code --
-# a kernel whose modules do not match its own version string, a unit systemd
-# will refuse to parse, an fstab that lost its entries, firmware files that
-# never reached the boot partition.
+# This is the "userspace-only" test layer: it mounts the image's partitions
+# read-only on the host and checks the assembled filesystem. It catches the
+# class of defect that is invisible to every build exit code -- a kernel whose
+# modules do not match its own version string, a unit systemd will refuse to
+# parse, an fstab that lost its entries, firmware files that never reached the
+# boot partition.
 #
-# What it CANNOT prove, by construction: that the image boots. The Raspberry
-# Pi boot chain runs on the VideoCore VPU before the ARM core starts, and no
-# open emulator implements it -- see tools/qemu-test.sh and the README.
+# The board is detected from the GPT layout: two partitions (boot, root) is a
+# Raspberry Pi image; three partitions (raw U-Boot loader, boot, root) is an
+# RG353V image. Both boot chains run before the kernel and cannot be
+# exercised here -- see tools/qemu-test.sh and the README.
 #
 # Needs root for losetup/mount. A regular image file is attached to a loop
 # device; a whole block device (e.g. /dev/sdd) is used directly. Either way the
@@ -59,19 +60,33 @@ if [ -b "$IMAGE" ]; then
         echo "error: $IMAGE is not a whole block device" >&2; exit 1
     fi
     case "$IMAGE" in
-        *[0-9]) P1="${IMAGE}p1"; P2="${IMAGE}p2" ;;
-        *)      P1="${IMAGE}1";  P2="${IMAGE}2"  ;;
+        *[0-9]) PART_PREFIX="${IMAGE}p" ;;
+        *)      PART_PREFIX="$IMAGE"    ;;
     esac
     echo "device: $IMAGE"
 else
     sudo losetup --find --show --partscan --read-only "$IMAGE" > /tmp/.regroove-loop
     LOOP=$(cat /tmp/.regroove-loop); rm -f /tmp/.regroove-loop
-    P1="${LOOP}p1"; P2="${LOOP}p2"
+    PART_PREFIX="${LOOP}p"
     echo "image: $IMAGE"
     echo "loop:  $LOOP"
 fi
+
+NPARTS=$(sudo sgdisk -p "$IMAGE" 2>/dev/null |
+    awk '$1 ~ /^[0-9]+$/ && NF >= 6 { n = $1 } END { print n + 0 }')
+case "$NPARTS" in
+    2) BOARD=rpi;     BOOT_NUM=1; ROOT_NUM=2 ;;
+    3) BOARD=rg353v;  BOOT_NUM=2; ROOT_NUM=3 ;;
+    *)
+        echo "error: expected 2 (Pi) or 3 (RG353V) partitions on $IMAGE, found $NPARTS" >&2
+        exit 1
+        ;;
+esac
+echo "board: $BOARD"
+P1="${PART_PREFIX}${BOOT_NUM}"
+P2="${PART_PREFIX}${ROOT_NUM}"
 [ -b "$P1" ] && [ -b "$P2" ] || {
-    echo "error: expected two partitions on $IMAGE, found none" >&2; exit 1; }
+    echo "error: expected partitions $BOOT_NUM and $ROOT_NUM on $IMAGE, found none" >&2; exit 1; }
 
 sudo mount -o ro "$P1" "$BOOTMNT"
 sudo mount -o ro "$P2" "$ROOTMNT"
@@ -80,7 +95,11 @@ sudo mount -o ro "$P2" "$ROOTMNT"
 # named. Reading it from the boot partition rather than from the build tree
 # means this works on a downloaded or hand-flashed image too. KERNEL_IMG can
 # still be overridden explicitly.
-KERNEL_IMG=${KERNEL_IMG:-$BOOTMNT/kernel8.img}
+if [ "$BOARD" = rpi ]; then
+    KERNEL_IMG=${KERNEL_IMG:-$BOOTMNT/kernel8.img}
+else
+    KERNEL_IMG=${KERNEL_IMG:-$BOOTMNT/Image}
+fi
 
 # ---------------------------------------------------------------- boot ----
 head_ "boot partition"
@@ -115,6 +134,8 @@ else
     bad "logical sector size is $bps, not 512 -- the firmware cannot read this"
 fi
 
+if [ "$BOARD" = rpi ]; then
+
 for f in bootcode.bin start4.elf fixup4.dat start.elf fixup.dat \
          config.txt cmdline.txt kernel8.img; do
     [ -f "$BOOTMNT/$f" ] && ok "$f present" || bad "$f MISSING"
@@ -123,12 +144,11 @@ done
 # The firmware picks the DTB by board name, so the exact filename is what
 # matters -- a truncation to 8.3 would be a silent no-boot. The Zero 2 W has
 # three possible names: the -w and non-w BCM2710 variants, plus the older
-# bcm2837 name the firmware can fall back to.
+# bcm2837 name the firmware can fall back to. CM0 selects its own file from
+# the "Raspberry Pi Compute Module 0" model string.
 for f in bcm2711-rpi-4-b.dtb bcm2711-rpi-cm4.dtb bcm2712-rpi-5-b.dtb \
          bcm2710-rpi-zero-2.dtb bcm2710-rpi-zero-2-w.dtb \
-         bcm2837-rpi-zero-2-w.dtb \
-         bcm2837-rpi-3-a-plus.dtb bcm2837-rpi-3-b.dtb \
-         bcm2837-rpi-3-b-plus.dtb bcm2837-rpi-cm3-io3.dtb; do
+         bcm2710-rpi-cm0.dtb bcm2837-rpi-zero-2-w.dtb; do
     [ -f "$BOOTMNT/$f" ] && ok "$f (exact name)" || bad "$f MISSING (long filename lost?)"
 done
 
@@ -150,9 +170,9 @@ n_ovl=$(find "$BOOTMNT/overlays" -name '*.dtbo' 2>/dev/null | wc -l)
 # replug. The image boots and looks healthy from SSH, so it cannot be caught
 # any other way.
 #
-# BCM2710 (Pi Zero 2 W) and BCM2837 (Pi 3 / CM3) are the exceptions: the
-# generic overlay IS the correct BCM2835 flavour for those SoCs, so it is
-# allowed there and only there.
+# BCM2710 (Pi Zero 2 W, CM0) is the exception: the generic overlay IS the
+# correct BCM2835 flavour for that SoC. The [pi02] section also applies to a
+# CM0, because the firmware lets [cm0] see [pi02] contents.
 for ovl in vc4-kms-v3d-pi4 vc4-kms-v3d-pi5; do
     grep -qE "^[[:space:]]*dtoverlay=$ovl[[:space:]]*$" "$BOOTMNT/config.txt" \
         && ok "config.txt names $ovl explicitly" \
@@ -161,27 +181,29 @@ done
 if awk '
     /^[[:space:]]*\[/ { sec = $0; gsub(/[][[:space:]]/, "", sec) }
     /^[[:space:]]*dtoverlay=vc4-kms-v3d([[:space:]]|,|$)/ {
-        if (sec == "pi02")      in_pi02 = 1
-        else if (sec == "pi3")  in_pi3 = 1
-        else                    elsewhere = 1
+        if (sec == "pi02") in_pi02 = 1
+        else               elsewhere = 1
     }
-    END { exit !(in_pi02 && in_pi3 && !elsewhere) }
+    END { exit !(in_pi02 && !elsewhere) }
 ' "$BOOTMNT/config.txt"; then
-    ok "generic vc4-kms-v3d is confined to [pi3] and [pi02] (the BCM2835-class flavour)"
+    ok "generic vc4-kms-v3d is confined to [pi02] (the BCM2835-class flavour)"
 else
-    bad "generic dtoverlay=vc4-kms-v3d is missing from [pi3]/[pi02], or used outside them (BCM2835 flavour on Pi 4/CM4)"
+    bad "generic dtoverlay=vc4-kms-v3d is missing from [pi02], or used outside it (BCM2835 flavour on Pi 4/CM4)"
 fi
 
+# disable-bt is what puts the PL011 on GPIO 14/15 and, through its alias
+# rewrite, makes the firmware resolve cmdline's serial0 to ttyAMA0 rather
+# than the mini UART. Without it the serial console is on the BT pins.
 if awk '
     /^[[:space:]]*\[/ { sec = $0; gsub(/[][[:space:]]/, "", sec) }
-    /^[[:space:]]*dtoverlay=zero2w-uart([[:space:]]|,|$)/ {
+    /^[[:space:]]*dtoverlay=disable-bt([[:space:]]|,|$)/ {
         if (sec == "pi02") found = 1
     }
     END { exit !found }
 ' "$BOOTMNT/config.txt"; then
-    ok "[pi02] loads zero2w-uart (PL011 on the header, Bluetooth disabled)"
+    ok "[pi02] loads disable-bt (PL011 on the header, serial0 rewritten to ttyAMA0)"
 else
-    bad "[pi02] does not load zero2w-uart -- the serial console lands on Bluetooth"
+    bad "[pi02] does not load disable-bt -- serial0 stays on the mini UART / BT pins"
 fi
 
 # overlay_map.dtb belongs at the boot partition root, not in overlays/. The
@@ -200,7 +222,7 @@ fi
 # "unable to mount root fs" and there is no shell to fix it from.
 cmdline=$(cat "$BOOTMNT/cmdline.txt")
 want=$(grep -oP 'root=PARTUUID=\K[0-9a-f-]+' <<<"$cmdline" || true)
-have=$(sudo sgdisk -i 2 "$IMAGE" 2>/dev/null |
+have=$(sudo sgdisk -i "$ROOT_NUM" "$IMAGE" 2>/dev/null |
        sed -n 's/^Partition unique GUID: //p' | tr '[:upper:]' '[:lower:]')
 [ -n "$want" ] && [ "$want" = "$have" ] \
     && ok "cmdline root PARTUUID matches the root partition ($want)" \
@@ -215,9 +237,10 @@ grep -qw 'console=tty1' <<<"$cmdline" \
     || bad "console=tty1 missing -- no getty on HDMI"
 
 # The serial console is named by device-tree alias, not by tty number: the
-# firmware rewrites serial0 to the board's user-accessible UART. A literal
-# console=ttyAMA* here would tie the image to one PL011 numbering (ttyAMA1 on
-# Pi 4 / Zero 2 W, ttyAMA0 on Pi 3) and break the single deliverable.
+# firmware rewrites serial0 to the UART that alias names (ttyS0 where the
+# mini UART is primary, ttyAMA0 where disable-bt moved the PL011 to the
+# header). A literal console=ttyAMA* here would tie the image to one board's
+# numbering and break the single deliverable.
 grep -qw 'console=serial0,115200' <<<"$cmdline" \
     && ok "serial console named by the serial0 alias (firmware resolves per board)" \
     || bad "console=serial0,115200 missing -- the console is board-specific or absent"
@@ -228,6 +251,81 @@ if grep -qw 'systemd.log_target=kmsg' <<<"$cmdline"; then
     meh "systemd.log_target=kmsg sends every systemd log line to the console"
 fi
 
+else # BOARD=rg353v
+
+# The loader partition is intentionally raw: mainline U-Boot is patched into
+# the image at sector 64 by mkosi.postoutput, across the pre-partition gap
+# and this partition. The boot partition must start at 16 MiB so the idbloader
+# at 32 KiB and u-boot.itb at 8 MiB both land before it.
+p1_first=$(sudo sgdisk -i 1 "$IMAGE" 2>/dev/null |
+    sed -n 's/^First sector: \([0-9]*\).*/\1/p')
+p1_last=$(sudo sgdisk -i 1 "$IMAGE" 2>/dev/null |
+    sed -n 's/^Last sector: \([0-9]*\).*/\1/p')
+p2_first=$(sudo sgdisk -i "$BOOT_NUM" "$IMAGE" 2>/dev/null |
+    sed -n 's/^First sector: \([0-9]*\).*/\1/p')
+[ "$p1_first" = 2048 ] && [ "$p1_last" = 32767 ] \
+    && ok "loader partition covers sectors 2048..32767 (1..16 MiB)" \
+    || bad "loader partition is ${p1_first:-?}..${p1_last:-?}, expected 2048..32767"
+[ "$p2_first" = 32768 ] \
+    && ok "boot partition starts at sector 32768 (16 MiB, clear of U-Boot)" \
+    || bad "boot partition starts at ${p2_first:-?}, expected 32768"
+attrs=$(sudo sgdisk -i "$BOOT_NUM" "$IMAGE" 2>/dev/null |
+    sed -n 's/^Attribute flags: //p')
+if [ -n "$attrs" ] && [ $(( 0x${attrs:-0} & 4 )) -ne 0 ]; then
+    ok "boot partition marked Legacy BIOS Bootable (U-Boot bootflow scan finds it)"
+else
+    bad "boot partition lacks Legacy BIOS Bootable flag (U-Boot scans partition 1 only)"
+fi
+
+uboot_magic=$(sudo dd if="$IMAGE" bs=4 skip=$((64 * 512 / 4)) count=1 \
+    status=none | od -An -tx1 | tr -d ' \n')
+[ "$uboot_magic" = 524b4e53 ] \
+    && ok "U-Boot idbloader present at sector 64 (RKNS magic)" \
+    || bad "no U-Boot idbloader at sector 64 (read '$uboot_magic', expected 524b4e53)"
+# u-boot.itb sits at offset 0x7f8000 inside u-boot-rockchip.bin, which is
+# written at sector 64 (0x8000), so it lands at disk offset 0x800000 (8 MiB).
+fit_magic=$(sudo dd if="$IMAGE" bs=4 skip=$((0x800000 / 4)) count=1 \
+    status=none | od -An -tx1 | tr -d ' \n')
+[ "$fit_magic" = d00dfeed ] \
+    && ok "u-boot.itb FIT image present at 8 MiB (FDT magic)" \
+    || bad "no u-boot.itb at 8 MiB (read '$fit_magic', expected d00dfeed)"
+
+for f in Image extlinux/extlinux.conf \
+         rockchip/rk3566-anbernic-rg353v.dtb \
+         rockchip/rk3566-anbernic-rg353vs.dtb; do
+    [ -f "$BOOTMNT/$f" ] && ok "$f present" || bad "$f MISSING"
+done
+for f in bootcode.bin start4.elf fixup4.dat start.elf fixup.dat \
+         config.txt cmdline.txt kernel8.img; do
+    [ -e "$BOOTMNT/$f" ] \
+        && bad "Raspberry Pi boot file $f is present on the RG353V image" \
+        || ok "Raspberry Pi $f absent"
+done
+
+extlinux="$BOOTMNT/extlinux/extlinux.conf"
+if [ -f "$extlinux" ]; then
+    grep -qE '^[[:space:]]*LINUX[[:space:]]+/Image([[:space:]]|$)' "$extlinux" \
+        && ok "extlinux.conf loads LINUX /Image" \
+        || bad "extlinux.conf does not have LINUX /Image"
+    grep -qE '^[[:space:]]*FDTDIR[[:space:]]+/([[:space:]]|$)' "$extlinux" \
+        && ok "extlinux.conf uses FDTDIR / (U-Boot picks \$fdtfile per board)" \
+        || bad "extlinux.conf does not have FDTDIR /"
+    append=$(grep -iE '^[[:space:]]*APPEND[[:space:]]' "$extlinux" | head -n 1 || true)
+    want=$(grep -oP 'root=PARTUUID=\K[0-9a-f-]+' <<<"$append" || true)
+    have=$(sudo sgdisk -i "$ROOT_NUM" "$IMAGE" 2>/dev/null |
+           sed -n 's/^Partition unique GUID: //p' | tr '[:upper:]' '[:lower:]')
+    [ -n "$want" ] && [ "$want" = "$have" ] \
+        && ok "extlinux root PARTUUID matches the root partition ($want)" \
+        || bad "PARTUUID mismatch: extlinux=$want root partition=$have"
+    for token in rootfstype=ext4 rootwait console=tty1 console=ttyS2,1500000; do
+        grep -qw "$token" <<<"$append" \
+            && ok "extlinux APPEND names $token" \
+            || bad "extlinux APPEND is missing $token"
+    done
+fi
+
+fi # BOARD
+
 # ---------------------------------------------------------------- root ----
 head_ "root filesystem"
 
@@ -235,8 +333,8 @@ head_ "root filesystem"
 # --generate-fstab=/etc/fstab -- so anything hand-written would be clobbered
 # anyway (see README). Both partitions deliberately declare no MountPoint=:
 #
-#   * root is mounted by the kernel from cmdline.txt. MountPoint= would also
-#     add `discard`, and MountPoint= can only append to repart's defaults,
+#   * root is mounted by the kernel from cmdline.txt or extlinux.conf. MountPoint=
+#     would also add `discard`, and MountPoint= can only append to repart's defaults,
 #     never remove them. See 10-root.conf.
 #   * the boot partition is mounted by boot-firmware.mount by PARTUUID,
 #     because the UUID= entry repart generates for it can never resolve: a
@@ -263,7 +361,7 @@ if [ -e "$ROOTMNT/etc/fstab" ]; then
         fi
     fi
 else
-    ok "no /etc/fstab -- root comes from cmdline.txt, /boot/firmware from a unit"
+    ok "no /etc/fstab -- root comes from boot config, /boot/firmware from a unit"
 fi
 
 # The unit that replaces the fstab entry. Check it is present, that its
@@ -280,7 +378,7 @@ if [ -f "$ROOTMNT$mount_unit" ]; then
         bad "$link is missing or dangling -- /boot/firmware would never mount"
     fi
     want_boot=$(grep -oP 'by-partuuid/\K[0-9a-f-]+' "$ROOTMNT$mount_unit" || true)
-    have_boot=$(sudo sgdisk -i 1 "$IMAGE" 2>/dev/null |
+    have_boot=$(sudo sgdisk -i "$BOOT_NUM" "$IMAGE" 2>/dev/null |
                 sed -n 's/^Partition unique GUID: //p' | tr '[:upper:]' '[:lower:]')
     [ -n "$want_boot" ] && [ "$want_boot" = "$have_boot" ] \
         && ok "mount unit PARTUUID matches the boot partition ($want_boot)" \
@@ -313,11 +411,25 @@ if [ -d "$moddir" ]; then
     n_ko=$(find "$moddir" -name '*.ko*' | wc -l)
     [ "$n_ko" -gt 0 ] && ok "$n_ko kernel modules installed" || bad "no .ko files in $moddir"
 
-    # The gap this whole exercise was about: DRM is =m, so no vc4 module
-    # means no HDMI at all once dtoverlay=vc4-kms-v3d has taken the display.
-    find "$moddir" -name 'vc4.ko*' | grep -q . \
-        && ok "vc4.ko present (KMS display driver for HDMI)" \
-        || bad "vc4.ko MISSING -- no HDMI"
+    if [ "$BOARD" = rpi ]; then
+        # The gap this whole exercise was about: DRM is =m, so no vc4 module
+        # means no HDMI at all once dtoverlay=vc4-kms-v3d has taken the display.
+        find "$moddir" -name 'vc4.ko*' | grep -q . \
+            && ok "vc4.ko present (KMS display driver for HDMI)" \
+            || bad "vc4.ko MISSING -- no HDMI"
+    else
+        # RG353V hardware: panel revisions, touchscreen, ADC joystick, Wi-Fi,
+        # audio codec, charger and PMIC RTC. All are modules except the
+        # built-in RK3566 MMC/ext4 boot path.
+        for m in rockchipdrm phy-rockchip-inno-dsidphy \
+                 panel-newvision-nv3051d panel-sitronix-st7703 \
+                 hynitron_cstxxx adc-joystick adc-keys rtw88_8821cs \
+                 snd-soc-rk817 rk817_charger rtc-rk808; do
+            find "$moddir" -name "$m.ko*" | grep -q . \
+                && ok "$m.ko present" \
+                || bad "$m.ko MISSING -- RG353V hardware would not work"
+        done
+    fi
 
     # modules_install leaves these pointing into the build tree, which does
     # not exist on the device. build.sh removes them.
@@ -549,10 +661,21 @@ for f in etc/issue etc/motd; do
     if [ -f "$ROOTMNT/$f" ]; then ok "/$f present"; else meh "/$f missing"; fi
 done
 
-for pkg in systemd kmod alsa-utils raspi-firmware; do
+for pkg in systemd kmod alsa-utils; do
     dpkg-query --admindir="$ROOTMNT/var/lib/dpkg" -W "$pkg" >/dev/null 2>&1 \
         && ok "$pkg installed" || bad "$pkg NOT installed"
 done
+if [ "$BOARD" = rpi ]; then
+    dpkg-query --admindir="$ROOTMNT/var/lib/dpkg" -W raspi-firmware >/dev/null 2>&1 \
+        && ok "raspi-firmware installed" || bad "raspi-firmware NOT installed"
+else
+    dpkg-query --admindir="$ROOTMNT/var/lib/dpkg" -W raspi-firmware >/dev/null 2>&1 \
+        && bad "raspi-firmware installed in an RG353V image" \
+        || ok "raspi-firmware absent (removed by board profile)"
+    dpkg-query --admindir="$ROOTMNT/var/lib/dpkg" -W firmware-realtek >/dev/null 2>&1 \
+        && ok "firmware-realtek installed (RTL8821CS Wi-Fi/BT)" \
+        || bad "firmware-realtek NOT installed -- Wi-Fi/BT firmware missing"
+fi
 
 # Merged /usr. base-files ships these three as symlinks into /usr, and that
 # is all Debian merges: /usr/sbin stays a real directory. systemd's
